@@ -36,6 +36,33 @@ installs straight over the old Convo Studio build.
   (`conversation` if there is no title), the track number and role (1-MIX / 2-SPEAKER-A /
   3-SPEAKER-B) and the voice names. Phone voices show as `phone-en-us-x-sfg-local`.
 
+## Write a script with AI (optional, paid, pennies)
+The script box is not filled in for you by default, but the app can ask an AI model to write one.
+Tap **Write a script with AI** -> **Open** and paste an OpenRouter key (stored only on this phone;
+**Forget** removes it). Type a topic, an optional tone, and tap **Write script**.
+
+What the call costs and why it is cheap:
+- Model defaults to `deepseek/deepseek-v4-flash` on OpenRouter (any OpenRouter model id can be
+  typed in). One call per tap, no retries, no background calls, nothing is sent until you tap.
+- Output is capped at 800 tokens and model "thinking" is switched off, so a script cannot run up
+  a long bill. Worst case is about **$0.0002 per tap**; a typical script is roughly $0.0001.
+- The instruction block (system prompt) is fixed, byte-identical and written as one paragraph with
+  no blank lines, and the topic / tone are sent only in the user message. Providers can therefore
+  serve it from their prompt cache (cached input is ~20x cheaper on DeepSeek), and the cached
+  prefix is not invalidated when your topic changes.
+- The response is cleaned and validated (fences and prose removed, `Speaker A:` folded to `A:`,
+  per-line `(pause=0.6)` style params kept) before it replaces the script box; your voices and
+  audio settings (`voiceA`, `rateA`, `gap`, `master`, ...) are kept.
+- After every call the app shows lines, tokens in/out (cached count) and the real cost reported by
+  OpenRouter, plus a **daily cap** (default $0.05, pick $0.02 - $2.00) stored in the app; while
+  today's total is at or over the cap, the button refuses to send.
+- Every written script is saved on the phone (`Saved scripts (N)` row): tap one to load it again
+  and generate it with the offline phone engine for free, any number of times. `Delete` clears
+  the list. Scripts are plain `# title:` + `A:` / `B:` text files in the app's private folder.
+
+The offline **Phone engine** and the **Edge engine** both keep working without any key or network
+cost; the AI writer is only an assistant for the script, not part of audio generation.
+
 ## Build
 The APK is built by GitHub Actions on every push to `main`:
 

@@ -17,6 +17,13 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app (no Android SDK in Termux); :app is verified only by CI.
 
 ## Version / status (2026-12-15)
+- v1.2.1 (versionCode 4): + AI script writer (OpenRouter) wired into MainActivity/ConvoViewModel.
+  ScriptWriter.java in app module (pure Java): POST https://openrouter.ai/api/v1/chat/completions,
+  default model deepseek/deepseek-v4-flash, max_tokens 800, thinking off, usage.include, byte-stable
+  prompt for caching, reply cleaned + validated, cost from usage.cost with fee-table fallback.
+  jvmtest/ScriptWriterTest.java passes locally (ALL PASS) via build/srt + jvmlib okhttp/okio/kotlin.
+  UI: AiCard (key stored in SharedPreferences kmv_ai, topic, tone, model, daily cap 0.05 -> today spend),
+  LibraryRow (filesDir/scripts, load/delete). NOT yet verified on the phone.
 - v1.2.0 (versionCode 3). CI run 9 green on commit 3709e0f. Asset KashMoniVoices.apk (~6.5 MB)
   downloaded to /sdcard/Download/KashMoniVoices.apk; installer opened from Termux.
 - Output names (ConvoScript.outputNames, tested on JVM): KMV_<yyyy-MM-dd_HHmm>_<title-slug|conversation>_
@@ -29,6 +36,9 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 v1.2.1: AI script writer card (OpenRouter/DeepSeek), saved-script library; prices in
+  ScriptWriter.price() refreshed against or_models.json (v4-flash 0.09/0.18, -0731 0.06/0.18,
+  v4.1-flash 0.10/0.48, v4.1-flash-1017 0.03/0.26, v4.1-flash-1214 0.10/0.40, v4-pro 0.75/1.56).
 - 2026-12-15 3709e0f: distinct self-describing output file names (v1.2.0); README naming section.
 - 2026-12-15 b498be3: AndroidTts compile fixes (Set<Voice> getVoices, setSpeechRate/setPitch instead
   of nonexistent KEY_PARAM_RATE/PITCH).
@@ -42,8 +52,9 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
   the 3-file list, Save all 3, Share.
 - Pitch param is ignored by the phone Android engine (only rate is applied).
 - Theme name is still Theme.ConvoStudio (cosmetic).
-- User expects "in-app script generation" — not built yet; ask what they want (offline template
-  generator from a topic vs. AI/API-written script).
+- AI key lives in plain SharedPreferences (kmv_ai) — private to the app, but not encrypted.
+- No offline templates yet (planned in the hybrid idea); only AI writer + saved-script library.
+- ScriptWriter is untested against the real OpenRouter endpoint (no key on the dev side).
 
 ## Next steps
 - Install APK, run a short 2-speaker script, check timing/mastering and that Save WAV and Share work.

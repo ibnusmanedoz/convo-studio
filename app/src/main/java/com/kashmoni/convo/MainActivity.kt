@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -168,6 +169,20 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
     var showAdvanced by mutableStateOf(false)
 
+    // --- AI script writer (OpenRouter). One small paid call per tap; nothing runs in the background.
+    private val aiPrefs = app.getSharedPreferences("kmv_ai", Context.MODE_PRIVATE)
+    var showAi by mutableStateOf(aiPrefs.getString("key", "").isNullOrEmpty())
+    var aiKey by mutableStateOf(aiPrefs.getString("key", "") ?: "")
+    var aiModel by mutableStateOf(aiPrefs.getString("model", ScriptWriter.DEFAULT_MODEL) ?: ScriptWriter.DEFAULT_MODEL)
+    var aiTopic by mutableStateOf("")
+    var aiTone by mutableStateOf("natural, warm")
+    var aiBusy by mutableStateOf(false)
+    var aiInfo by mutableStateOf("")
+    var aiError by mutableStateOf<String?>(null)
+    var aiCap by mutableStateOf(aiPrefs.getFloat("cap", 0.05f))
+    var aiSpent by mutableStateOf(aiPrefs.getFloat(spendKey(), 0f))
+    var library by mutableStateOf<List<File>>(emptyList())
+
     // "edge" = online natural voices, "phone" = phone TTS (offline, no internet, no API)
     var engine by mutableStateOf("edge")
     var phoneVoices by mutableStateOf<List<String>>(emptyList())
@@ -191,6 +206,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         loadVoices()
+        refreshLibrary()
     }
 
     private fun loadVoices() {
@@ -259,6 +275,128 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         if (curB.isNotEmpty()) savedEdgeVoiceB = curB
         script = withMeta(script, "voiceA", list[0])
         script = withMeta(script, "voiceB", list[minOf(1, list.lastIndex)])
+    }
+
+    // -------------------------------------------------------------- AI script writer
+
+    private fun spendKey(): String = "spent_" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    /** Worst-case price of one tap: today's real prompt size is not known before the call. */
+    fun aiCeiling(): Double = ScriptWriter.estimateCost(aiModel, 320, ScriptWriter.MAX_TOKENS)
+
+    fun aiRememberKey() {
+        aiPrefs.edit().putString("key", aiKey.trim()).apply()
+        aiError = null
+    }
+
+    fun aiForgetKey() {
+        aiKey = ""
+        aiPrefs.edit().remove("key").apply()
+        aiError = null
+        aiInfo = ""
+    }
+
+    fun aiSetCap(v: Float) {
+        aiCap = v
+        aiPrefs.edit().putFloat("cap", v).apply()
+        aiError = null
+    }
+
+    private val KEEP_META = listOf("voiceA", "voiceB", "rateA", "rateB", "pitchA", "pitchB", "gap", "lead", "tail", "master")
+
+    /** New dialogue, but the user's voices and audio settings survive. */
+    private fun keepAudioMeta(old: String, fresh: String): String {
+        val keep = KEEP_META.mapNotNull { k -> metaValue(old, k)?.let { "# $k: $it" } }
+        if (keep.isEmpty()) return fresh
+        val lines = fresh.lines().toMutableList()
+        val at = if (lines.firstOrNull()?.startsWith("#") == true) 1 else 0
+        lines.addAll(at, keep)
+        return lines.joinToString("\n")
+    }
+
+    private fun libraryDir(): File = File(getApplication<Application>().filesDir, "scripts").apply { mkdirs() }
+
+    fun refreshLibrary() {
+        library = libraryDir().listFiles()?.filter { it.isFile && it.name.endsWith(".txt") }
+            ?.sortedByDescending { it.name } ?: emptyList()
+    }
+
+    fun libraryTitle(f: File): String =
+        metaValue(f.readText(), "title") ?: f.name.removeSuffix(".txt")
+
+    fun loadFromLibrary(f: File) {
+        try {
+            script = f.readText()
+            error = null
+        } catch (_: Throwable) { error = "Could not open that saved script" }
+    }
+
+    fun deleteLibrary() {
+        libraryDir().listFiles()?.forEach { it.delete() }
+        refreshLibrary()
+    }
+
+    /**
+     * One OpenRouter call -> script in the editor. Guards: key present, topic present, daily cap,
+     * single flight (aiBusy), no retries. Cost comes back from OpenRouter (usage.cost) and is
+     * added to today's total, which is stored on the phone.
+     */
+    fun writeWithAi() {
+        if (aiBusy) return
+        val key = aiKey.trim()
+        val topic = aiTopic.trim()
+        if (key.isEmpty()) { aiError = "Paste your OpenRouter key first."; return }
+        if (topic.isEmpty()) { aiError = "Type a topic, e.g. two friends stuck in traffic."; return }
+        val day = spendKey()
+        val spentNow = aiPrefs.getFloat(day, 0f)
+        if (spentNow >= aiCap) {
+            aiError = "Daily AI budget reached ($" + String.format(Locale.US, "%.2f", aiCap) + "). Raise the cap or wait until tomorrow."
+            return
+        }
+        aiError = null
+        aiInfo = "Writing…"
+        aiBusy = true
+        aiPrefs.edit().putString("model", aiModel.trim()).apply()
+        viewModelScope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) { ScriptWriter.write(key, aiModel, topic, aiTone, null) }
+                val merged = keepAudioMeta(script, r.script)
+                script = merged
+                val charge = when {
+                    r.costUsd >= 0 -> r.costUsd
+                    else -> aiCeiling().let { if (it >= 0) it else 0.001 }   // unknown model: charge the ceiling
+                }
+                val total = spentNow + charge.toFloat()
+                aiPrefs.edit().putFloat(day, total).apply()
+                aiSpent = total
+                // keep every written script on the phone -> regenerate any time with the offline engine, free
+                val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
+                val title = metaValue(merged, "title") ?: "conversation"
+                try { File(libraryDir(), "KMV_" + stamp + "_" + ConvoScript.slug(title, 28) + ".txt").writeText(merged) } catch (_: Throwable) {}
+                refreshLibrary()
+                val lines = r.script.lines().count { it.startsWith("A:") || it.startsWith("B:") }
+                aiInfo = buildString {
+                    append(lines).append(" lines · in ").append(r.promptTokens)
+                    if (r.cachedTokens > 0) append(" (").append(r.cachedTokens).append(" cached)")
+                    append(" / out ").append(r.completionTokens)
+                    if (r.costUsd >= 0) append(" · call $").append(String.format(Locale.US, "%.5f", r.costUsd))
+                    append(" · today $").append(String.format(Locale.US, "%.5f", total))
+                }
+            } catch (e: ScriptWriter.ApiException) {
+                aiInfo = ""
+                aiError = when (e.http) {
+                    401 -> "OpenRouter rejected the key (401). Check it in your OpenRouter settings."
+                    402 -> "OpenRouter says the account is out of credits (402)."
+                    429 -> "Rate limited or out of quota (429). Try again in a minute."
+                    else -> e.message ?: ("Request failed (HTTP " + e.http + ")")
+                }
+            } catch (e: Exception) {
+                aiInfo = ""
+                aiError = "Could not reach OpenRouter: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                aiBusy = false
+            }
+        }
     }
 
     fun generate() {
@@ -552,6 +690,12 @@ fun ConvoScreen(vm: ConvoViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        AiCard(vm)
+
+        if (vm.library.isNotEmpty()) {
+            LibraryRow(vm)
+        }
+
         OutlinedTextField(
             value = vm.script,
             onValueChange = { vm.script = it },
@@ -612,6 +756,130 @@ fun ConvoScreen(vm: ConvoViewModel) {
 }
 
 @Composable
+@Composable
+private fun AiCard(vm: ConvoViewModel) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Write a script with AI", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    val ceil = vm.aiCeiling()
+                    Text(
+                        "OpenRouter · DeepSeek · " + (if (ceil >= 0) "max $" + String.format(Locale.US, "%.4f", ceil) + " per tap" else "cost depends on the model") +
+                            " · today $" + String.format(Locale.US, "%.5f", vm.aiSpent),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { vm.showAi = !vm.showAi }) { Text(if (vm.showAi) "Hide ▴" else "Open ▾") }
+            }
+
+            if (vm.showAi) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = vm.aiKey,
+                        onValueChange = { vm.aiKey = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("OpenRouter key (kept on this phone)") }
+                    )
+                    TextButton(onClick = { vm.aiRememberKey() }) { Text("Save") }
+                    if (vm.aiKey.isNotEmpty()) TextButton(onClick = { vm.aiForgetKey() }) { Text("Forget") }
+                }
+
+                OutlinedTextField(
+                    value = vm.aiTopic,
+                    onValueChange = { vm.aiTopic = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                    label = { Text("Topic — what is the conversation about?") },
+                    placeholder = { Text("two friends stuck in traffic, one is late for a wedding") }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = vm.aiTone,
+                        onValueChange = { vm.aiTone = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("Tone") }
+                    )
+                    CapPicker(vm, Modifier.weight(1f))
+                }
+                OutlinedTextField(
+                    value = vm.aiModel,
+                    onValueChange = { vm.aiModel = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Model id (OpenRouter)") }
+                )
+
+                Button(
+                    onClick = { vm.writeWithAi() },
+                    enabled = !vm.aiBusy && !vm.busy,
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) {
+                    if (vm.aiBusy) CircularProgressIndicator(modifier = Modifier.height(18.dp).padding(end = 8.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Text(if (vm.aiBusy) "Writing…" else "Write script", fontWeight = FontWeight.Bold)
+                }
+                vm.aiInfo.takeIf { it.isNotEmpty() && it != "Writing…" }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                }
+                vm.aiError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Text(
+                    "One call per tap, nothing is sent until you tap Write script. The instruction block is the same every time so OpenRouter caches it; only your topic is new text. Written scripts are kept on the phone, so you can re-generate them offline for free.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapPicker(vm: ConvoViewModel, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+            Text("Daily cap $" + String.format(Locale.US, "%.2f", vm.aiCap), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf(0.02f, 0.05f, 0.10f, 0.50f, 2.00f).forEach { v ->
+                DropdownMenuItem(text = { Text("$" + String.format(Locale.US, "%.2f", v)) }, onClick = {
+                    vm.aiSetCap(v); open = false
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryRow(vm: ConvoViewModel) {
+    var open by remember { mutableStateOf(false) }
+    var confirmDel by remember { mutableStateOf(false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f)) {
+            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+                Text("Saved scripts (" + vm.library.size + ")", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                vm.library.take(20).forEach { f ->
+                    DropdownMenuItem(text = { Text(vm.libraryTitle(f), maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
+                        vm.loadFromLibrary(f); open = false
+                    })
+                }
+            }
+        }
+        if (confirmDel) {
+            TextButton(onClick = { vm.deleteLibrary(); confirmDel = false }) { Text("Tap to confirm", color = MaterialTheme.colorScheme.error) }
+        } else {
+            TextButton(onClick = { confirmDel = true }) { Text("Delete") }
+        }
+    }
+}
+
 private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     if (selected) {
         Button(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
