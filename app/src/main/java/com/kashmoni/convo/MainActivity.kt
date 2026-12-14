@@ -566,6 +566,7 @@ private fun MetaField(label: String, vm: ConvoViewModel, key: String, modifier: 
 
 @Composable
 private fun ResultCard(vm: ConvoViewModel, onToast: (String) -> Unit) {
+    val ctx = LocalContext.current
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Your conversation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -591,7 +592,7 @@ private fun ResultCard(vm: ConvoViewModel, onToast: (String) -> Unit) {
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.share(LocalContext.current) }, modifier = Modifier.weight(1f)) { Text("Share") }
+                OutlinedButton(onClick = { vm.share(ctx) }, modifier = Modifier.weight(1f)) { Text("Share") }
                 OutlinedButton(onClick = { vm.saveToDownloads { msg -> onToast(msg) } }, modifier = Modifier.weight(1f)) { Text("Save WAV") }
             }
 
