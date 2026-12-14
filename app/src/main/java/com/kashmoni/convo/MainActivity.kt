@@ -682,3 +682,4 @@ data class OutFile(val label: String, val role: String, val file: File)
 fun fmtTime(sec: Float): String {
     val s = if (sec < 0f) 0 else Math.round(sec)
     return String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+}
