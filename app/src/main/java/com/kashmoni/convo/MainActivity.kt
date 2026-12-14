@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -167,7 +168,16 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
     var showAdvanced by mutableStateOf(false)
 
+    // "edge" = online natural voices, "phone" = phone TTS (offline, no internet, no API)
+    var engine by mutableStateOf("edge")
+    var phoneVoices by mutableStateOf<List<String>>(emptyList())
+    private var androidTts: AndroidTts? = null
+    private var savedEdgeVoiceA = "en-US-AvaMultilingualNeural"
+    private var savedEdgeVoiceB = "en-US-RogerNeural"
+
     var mixFile by mutableStateOf<File?>(null)
+    /** Mix + separated speaker tracks, shown in the app and saved together. */
+    var outputs by mutableStateOf<List<OutFile>>(emptyList())
     var cues by mutableStateOf<List<ConvoEngine.Cue>>(emptyList())
     var report by mutableStateOf("")
     var durationSec by mutableStateOf(0f)
@@ -206,6 +216,51 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Switches between the online Edge voices and the phone's own offline voices. */
+    fun setEngine(e: String) {
+        if (engine == e || busy) return
+        error = null
+        if (e == "edge") {
+            engine = "edge"
+            script = withMeta(withMeta(script, "voiceA", savedEdgeVoiceA), "voiceB", savedEdgeVoiceB)
+            return
+        }
+        engine = "phone"
+        if (phoneVoices.isNotEmpty()) { usePhoneVoices(); return }
+        busy = true
+        progress = "Loading phone voices…"
+        viewModelScope.launch {
+            try {
+                val tts = withContext(Dispatchers.IO) {
+                    try { androidTts?.close() } catch (_: Throwable) { }
+                    AndroidTts(getApplication()).also { androidTts = it }
+                }
+                phoneVoices = tts.voiceIds()
+                usePhoneVoices()
+                progress = ""
+            } catch (t: Throwable) {
+                engine = "edge"
+                script = withMeta(withMeta(script, "voiceA", savedEdgeVoiceA), "voiceB", savedEdgeVoiceB)
+                error = "Offline voices not available: ${t.message ?: t.toString()}"
+                progress = ""
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun usePhoneVoices() {
+        val list = phoneVoices
+        if (list.isEmpty()) return
+        val curA = cfg(script, "voiceA")
+        if (curA.startsWith(AndroidTts.PREFIX)) return
+        val curB = cfg(script, "voiceB")
+        if (curA.isNotEmpty()) savedEdgeVoiceA = curA
+        if (curB.isNotEmpty()) savedEdgeVoiceB = curB
+        script = withMeta(script, "voiceA", list[0])
+        script = withMeta(script, "voiceB", list[minOf(1, list.lastIndex)])
+    }
+
     fun generate() {
         if (busy) return
         error = null
@@ -217,17 +272,38 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val res = withContext(Dispatchers.IO) {
                     val opt = ConvoEngine.Options()
-                    opt.cacheDir = File(app.cacheDir, "clips").apply { mkdirs() }
                     opt.jobs = 4
-                    ConvoEngine.generate(
-                        script, opt,
-                        ConvoEngine.Decoder { mp3 -> ConvoEngine.decoderDefault(mp3) },
-                        ConvoEngine.Progress { msg -> progress = msg }
-                    )
+                    val usePhone = engine == "phone"
+                    opt.cacheDir = File(app.cacheDir, if (usePhone) "clips-phone" else "clips-edge").apply { mkdirs() }
+                    // Phone TTS returns WAV; Edge returns MP3. One decoder handles both.
+                    val dec = ConvoEngine.Decoder { bytes ->
+                        if (AndroidTts.isWav(bytes)) AndroidTts.decodeWav(bytes, ConvoEngine.SR)
+                        else ConvoEngine.decoderDefault(bytes)
+                    }
+                    val prog = ConvoEngine.Progress { msg -> progress = msg }
+                    if (usePhone) {
+                        val tts = androidTts ?: throw IllegalStateException("Pick a phone voice first")
+                        ConvoEngine.generate(script, opt, dec, prog,
+                            ConvoEngine.Synth { text, voice, rate, pitch -> tts.synthesize(text, voice, rate, pitch) })
+                    } else {
+                        ConvoEngine.generate(script, opt, dec, prog)
+                    }
                 }
-                val out = File(app.cacheDir, "mix.wav")
-                withContext(Dispatchers.IO) { WavWriter.writeMono(out, res.mix, res.sr) }
-                mixFile = out
+                val outDir = File(app.cacheDir, "out").apply { mkdirs() }
+                val mixF = File(outDir, "mix.wav")
+                val aF = File(outDir, "speaker-A.wav")
+                val bF = File(outDir, "speaker-B.wav")
+                withContext(Dispatchers.IO) {
+                    WavWriter.writeMono(mixF, res.mix, res.sr)
+                    WavWriter.writeMono(aF, res.stemA, res.sr)
+                    WavWriter.writeMono(bF, res.stemB, res.sr)
+                }
+                mixFile = mixF
+                outputs = listOf(
+                    OutFile("Mix — both voices", "mix", mixF),
+                    OutFile("Speaker A — separated track", "speaker-A", aF),
+                    OutFile("Speaker B — separated track", "speaker-B", bF)
+                )
                 cues = res.cues
                 report = res.report
                 durationSec = res.mix.size / res.sr.toFloat()
@@ -308,51 +384,57 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun share(ctx: Context) {
-        val f = mixFile ?: return
+    fun share(ctx: Context, f: File) {
         try {
             val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
             val i = Intent(Intent.ACTION_SEND).apply {
                 type = "audio/x-wav"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "Convo Studio conversation")
+                putExtra(Intent.EXTRA_SUBJECT, "Kash Moni Voices — ${f.name}")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            ctx.startActivity(Intent.createChooser(i, "Share conversation"))
+            ctx.startActivity(Intent.createChooser(i, "Share ${f.name}"))
         } catch (t: Throwable) {
             error = "Share failed: ${t.message}"
         }
     }
 
-    fun saveToDownloads(onDone: (String) -> Unit) {
-        val f = mixFile ?: return
+    /** Copies the mix and both separated speaker tracks into Download/KashMoniVoices. */
+    fun saveAllToDownloads(onDone: (String) -> Unit) {
+        val list = outputs
+        if (list.isEmpty()) return
         viewModelScope.launch {
             val msg = try {
-                val name = "convo-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".wav"
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
                 val where = withContext(Dispatchers.IO) {
                     val app = getApplication<Application>()
                     if (Build.VERSION.SDK_INT >= 29) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                            put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-wav")
-                            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KashMoniConvo")
-                        }
                         val resolver = app.contentResolver
-                        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("Downloads insert failed")
-                        resolver.openOutputStream(uri)?.use { os ->
-                            f.inputStream().use { it.copyTo(os) }
-                        } ?: throw IllegalStateException("cannot open the Downloads file")
-                        "Download/KashMoniConvo/$name"
+                        for (o in list) {
+                            val name = "kashmoni-voices-$stamp-${o.role}.wav"
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-wav")
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KashMoniVoices")
+                            }
+                            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                                ?: throw IllegalStateException("Downloads insert failed")
+                            resolver.openOutputStream(uri)?.use { os ->
+                                o.file.inputStream().use { it.copyTo(os) }
+                            } ?: throw IllegalStateException("cannot open the Downloads file")
+                        }
+                        "Download/KashMoniVoices"
                     } else {
-                        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "KashMoniConvo")
+                        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "KashMoniVoices")
                         if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("cannot create ${dir.absolutePath}")
-                        val outFile = File(dir, name)
-                        f.inputStream().use { input -> outFile.outputStream().use { input.copyTo(it) } }
-                        outFile.absolutePath
+                        for (o in list) {
+                            val outFile = File(dir, "kashmoni-voices-$stamp-${o.role}.wav")
+                            o.file.inputStream().use { input -> outFile.outputStream().use { input.copyTo(it) } }
+                        }
+                        dir.absolutePath
                     }
                 }
-                "Saved to $where"
+                "Saved ${list.size} files to $where"
             } catch (t: Throwable) {
                 "Save failed: ${t.message}"
             }
@@ -364,6 +446,8 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         ticker?.cancel()
         try { player?.release() } catch (_: Throwable) { }
         player = null
+        try { androidTts?.close() } catch (_: Throwable) { }
+        androidTts = null
         super.onCleared()
     }
 }
@@ -400,7 +484,12 @@ fun withMeta(script: String, key: String, value: String): String {
 private fun cfg(script: String, key: String): String =
     metaValue(script, key) ?: ConvoScript.DEFAULTS[key] ?: ""
 
-private fun shortVoice(id: String): String = id.removePrefix("en-").removeSuffix("Neural")
+private fun shortVoice(id: String): String =
+    if (id.startsWith(AndroidTts.PREFIX)) "Phone · " + id.removePrefix(AndroidTts.PREFIX)
+    else id.removePrefix("en-").removeSuffix("Neural")
+
+/** One finished audio file the user can see, share or save. */
+data class OutFile(val label: String, val role: String, val file: File)
 
 private fun fmtTime(sec: Float): String {
     val s = if (sec < 0f) 0 else Math.round(sec)
@@ -435,9 +524,22 @@ fun ConvoScreen(vm: ConvoViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Convo Studio", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        Text("Kash Moni Voices", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
         Text(
-            "Write a two-speaker script, tap Generate, and get a ready conversation track. Free Edge voices, made on the phone.",
+            "Write a two-speaker script, tap Generate, and get the mix plus a separate track for each speaker.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            EngineButton("Edge · online", vm.engine == "edge", Modifier.weight(1f)) { vm.setEngine("edge") }
+            EngineButton("Phone · offline", vm.engine == "phone", Modifier.weight(1f)) { vm.setEngine("phone") }
+        }
+        Text(
+            if (vm.engine == "phone")
+                "Phone voices run fully offline (no internet, no API) using your phone's Text-to-speech voices. Lower quality than Edge. If none show up, install offline English voice data in Android Settings > Text-to-speech."
+            else
+                "Edge voices need an internet connection while generating. No account or API key.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -454,13 +556,13 @@ fun ConvoScreen(vm: ConvoViewModel) {
             VoiceDropdown(
                 label = "Voice A",
                 value = cfg(vm.script, "voiceA"),
-                voices = vm.voices,
+                voices = if (vm.engine == "phone") vm.phoneVoices else vm.voices,
                 modifier = Modifier.weight(1f)
             ) { vm.script = withMeta(vm.script, "voiceA", it) }
             VoiceDropdown(
                 label = "Voice B",
                 value = cfg(vm.script, "voiceB"),
-                voices = vm.voices,
+                voices = if (vm.engine == "phone") vm.phoneVoices else vm.voices,
                 modifier = Modifier.weight(1f)
             ) { vm.script = withMeta(vm.script, "voiceB", it) }
         }
@@ -502,10 +604,23 @@ fun ConvoScreen(vm: ConvoViewModel) {
 }
 
 @Composable
+@Composable
+private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    if (selected) {
+        Button(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Text(label, fontSize = 13.sp, maxLines = 1)
+        }
+    } else {
+        OutlinedButton(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Text(label, fontSize = 13.sp, maxLines = 1)
+        }
+    }
+}
+
 private fun VoiceDropdown(label: String, value: String, voices: List<String>, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
             Column {
                 Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(shortVoice(value), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
@@ -592,9 +707,38 @@ private fun ResultCard(vm: ConvoViewModel, onToast: (String) -> Unit) {
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.share(ctx) }, modifier = Modifier.weight(1f)) { Text("Share") }
-                OutlinedButton(onClick = { vm.saveToDownloads { msg -> onToast(msg) } }, modifier = Modifier.weight(1f)) { Text("Save WAV") }
+                val mix = vm.mixFile
+                OutlinedButton(
+                    onClick = { if (mix != null) vm.share(ctx, mix) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Share mix") }
+                OutlinedButton(onClick = { vm.saveAllToDownloads { msg -> onToast(msg) } }, modifier = Modifier.weight(1f)) { Text("Save all 3") }
             }
+
+            Text("Files", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            for (o in vm.outputs) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(o.label, fontSize = 13.sp)
+                        Text(
+                            String.format(Locale.US, "%s · %.1f MB", o.file.name, o.file.length() / 1048576.0),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { vm.share(ctx, o.file) }) { Text("Share") }
+                }
+            }
+            Text(
+                "Tap Save all 3 to copy the mix and both separated tracks into Download/KashMoniVoices.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Text(vm.report, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
 

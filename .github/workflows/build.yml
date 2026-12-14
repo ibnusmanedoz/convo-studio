@@ -53,7 +53,7 @@ jobs:
               -keystore .ci-keystore/convo.jks -alias convo \
               -keyalg RSA -keysize 4096 -validity 10950 \
               -storepass kashmoni-convo -keypass kashmoni-convo \
-              -dname "CN=Convo Studio, OU=Personal, O=Kash Moni, C=NG"
+              -dname "CN=Kash Moni Voices, OU=Personal, O=Kash Moni, C=NG"
           fi
           {
             echo "CONVO_KEYSTORE_PASSWORD=kashmoni-convo"
@@ -69,15 +69,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/ConvoStudio-${GITHUB_RUN_NUMBER}.apk"
-          cp app/build/outputs/apk/release/app-release.apk dist/ConvoStudio.apk
+          cp app/build/outputs/apk/release/app-release.apk "dist/KashMoniVoices-${GITHUB_RUN_NUMBER}.apk"
+          cp app/build/outputs/apk/release/app-release.apk dist/KashMoniVoices.apk
           ls -l dist
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: convo-studio-apk-${{ github.run_number }}
-          path: dist/ConvoStudio.apk
+          path: dist/KashMoniVoices.apk
 
       - name: Publish rolling release
         if: github.ref == 'refs/heads/main'
@@ -86,11 +86,11 @@ jobs:
         run: |
           set -euo pipefail
           gh release view latest >/dev/null 2>&1 || gh release create latest \
-            --title "Convo Studio — latest build" \
+            --title "Kash Moni Voices — latest build" \
             --notes "Auto-built from main." \
             --latest
-          gh release upload latest dist/ConvoStudio.apk --clobber
+          gh release upload latest dist/KashMoniVoices.apk --clobber
           gh release edit latest --notes "Build #${GITHUB_RUN_NUMBER} from ${GITHUB_SHA:0:7}.
 
-          Download **ConvoStudio.apk** below and open it on the phone (allow installing from this source the first time).
+          Download **KashMoniVoices.apk** below and open it on the phone (allow installing from this source the first time).
           Each build is signed with the same key, so it installs straight over the previous one."

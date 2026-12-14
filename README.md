@@ -1,7 +1,11 @@
-# Convo Studio
+# Kash Moni Voices
 
 Android app that turns a two-speaker script into a finished, mastered conversation recording,
-using free Microsoft Edge neural voices (no account, no API key, no server).
+using free Microsoft Edge neural voices (online, no account, no API key, no server) or your
+phone's own Text-to-speech voices (fully offline, no internet, no API).
+
+Repo name is still `convo-studio` and the package is still `com.kashmoni.convo` so the app
+installs straight over the old Convo Studio build.
 
 ## How it works
 - You write a script, one line per speaker, e.g.
@@ -13,13 +17,17 @@ using free Microsoft Edge neural voices (no account, no API key, no server).
 - The app asks the Edge TTS websocket for each line as MP3 (24 kHz, 96 kbps mono), decodes it
   with Android's own MediaCodec, trims the silence, and lays the lines on a 48 kHz timeline with
   your gaps, lead-in and tail.
-- A "master" stage (warm / broadcast / neutral / off) shapes tone and loudness, then the result
-  is written as a 16-bit stereo WAV you can play, seek, share, or save to Downloads.
+- A "master" stage (warm / phone / none) shapes tone and loudness. The result is written as three
+  WAV files: the **mix** (both voices) and two **separated tracks**, one per speaker (Speaker A,
+  Speaker B, each padded with silence where the other speaker talks) - handy for video editors or
+  for feeding a single voice into another call.
+- Output files are listed in the app: Share any one of them, or tap **Save all 3** to copy all
+  three into `Download/KashMoniVoices`.
 
 ## Build
 The APK is built by GitHub Actions on every push to `main`:
 
-  https://github.com/ibnusmanedoz/convo-studio/releases/latest/download/ConvoStudio.apk
+  https://github.com/ibnusmanedoz/convo-studio/releases/latest/download/KashMoniVoices.apk
 
 Locally (needs JDK 17 + Android SDK):
 
@@ -29,13 +37,20 @@ Locally (needs JDK 17 + Android SDK):
 
 Gradle wrapper, AGP 8.11.1, Kotlin 2.0.20, Compose BOM 2024.09.02, minSdk 26.
 
+## Voice engines
+- **Edge · online** – natural neural voices (Ava, Roger, Brian, ...). Needs internet while generating.
+- **Phone · offline** – uses Android's built-in `TextToSpeech` voices. Works with no internet and
+  no API. Lower quality; needs offline English voice data installed (Android Settings >
+  Text-to-speech). If the phone has none, the app says what to install.
+
 ## Layout
 - `app/src/main/java/com/kashmoni/convo/` — core, pure Java: `EdgeTts`, `EdgeToken`,
-  `ConvoScript`, `ConvoEngine`, `Dsp`, `WavWriter`; Android-only `Mp3Decoder`; Compose UI in
-  `MainActivity.kt`.
+  `ConvoScript`, `ConvoEngine`, `Dsp`, `WavWriter`; Android-only `Mp3Decoder`, `AndroidTts`
+  (offline phone voices); Compose UI in `MainActivity.kt`.
 - `jvmtest/` — desktop test harness (uses ffmpeg to decode) used during development. Not shipped.
 
 ## Use on the phone
-1. Install `ConvoStudio.apk` from Downloads.
-2. Pick the two voices, paste or type the script, set gap / lead / tail / master if you want.
-3. Tap **Generate**, then **Play**, **Share** or **Save WAV**.
+1. Install `KashMoniVoices.apk` from Downloads.
+2. Choose **Edge · online** or **Phone · offline**, pick the two voices, paste or type the script,
+   set gap / lead / tail / master if you want.
+3. Tap **Generate**. You get the mix and both speaker tracks — Play, Share any file, or **Save all 3**.
