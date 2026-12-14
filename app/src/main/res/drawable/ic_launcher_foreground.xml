@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two speech-wave clusters, one per speaker, either side of the centre. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- speaker A (left, amber) -->
+    <path android:fillColor="#FFFFB74D" android:pathData="M33,49h3.5a2,2 0 0 1 2,2v6a2,2 0 0 1 -2,2h-3.5a2,2 0 0 1 -2,-2v-6a2,2 0 0 1 2,-2z" />
+    <path android:fillColor="#FFFFB74D" android:pathData="M40.5,44h3.5a2,2 0 0 1 2,2v16a2,2 0 0 1 -2,2h-3.5a2,2 0 0 1 -2,-2v-16a2,2 0 0 1 2,-2z" />
+    <path android:fillColor="#FFFFB74D" android:pathData="M48,40h3.5a2,2 0 0 1 2,2v24a2,2 0 0 1 -2,2h-3.5a2,2 0 0 1 -2,-2v-24a2,2 0 0 1 2,-2z" />
+    <!-- speaker B (right, teal) -->
+    <path android:fillColor="#FF80CBC4" android:pathData="M62.5,40h3.5a2,2 0 0 1 2,2v24a2,2 0 0 1 -2,2h-3.5a2,2 0 0 1 -2,-2v-24a2,2 0 0 1 2,-2z" />
+    <path android:fillColor="#FF80CBC4" android:pathData="M70,44h3.5a2,2 0 0 1 2,2v16a2,2 0 0 1 -2,2h-3.5a2,2 0 0 1 -2,-2v-16a2,2 0 0 1 2,-2z" />
+    <path android:fillColor="#FF80CBC4" android:pathData="M77.5,49h3.5a2,2 0 0 1 2,2v6a2,2 0 0 1 -2,2h-3.5a2,2 0 0 1 -2,-2v-6a2,2 0 0 1 2,-2z" />
+</vector>

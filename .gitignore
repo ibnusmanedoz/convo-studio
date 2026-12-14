@@ -1,0 +1,14 @@
+.gradle/
+build/
+app/build/
+.ci-keystore/
+*.iml
+.idea/
+local.properties
+keystore.properties
+dist/
+# desktop test scratch (not part of the Android build)
+jvmtest/out/
+build/jvm*/
+build/cache/
+jvmlib/
