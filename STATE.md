@@ -30,7 +30,7 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
   <1-MIX|2-SPEAKER-A|3-SPEAKER-B>_<voiceSlug[+voiceSlug]>.wav  e.g.
   KMV_2026-12-15_0030_lovers-checking-in-after-work_1-MIX_us-avamultilingual+us-roger.wav.
   Same names are used in cacheDir/out (old files deleted) and in Download/KashMoniVoices.
-  There is NO in-app script generator: only the Script editor pre-filled with DEFAULT_SCRIPT.
+  (v1.2.1 added the AI writer; offline templates still not built.)
 - App renamed to Kash Moni Voices (app_name, header, README). Engine selector: Edge · online /
   Phone · offline. AndroidTts.java wraps TextToSpeech (phone: voices, synthesizeToFile -> WAV).
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
