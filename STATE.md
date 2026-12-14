@@ -1,13 +1,14 @@
-# Convo Studio (STATE)
+# Kash Moni Voices (repo: convo-studio) (STATE)
 
 Native Android app (Kotlin/Compose + pure-Java core) that turns a two-speaker script
-into mastered conversation audio using the free Microsoft Edge TTS websocket voices.
-No paid API, no server, no API key.
+into mastered conversation audio: either online Edge TTS voices or the phone's own
+offline Android TextToSpeech voices. No paid API, no server, no API key. Outputs mix.wav,
+speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashMoniVoices).
 
 ## Repo / build
 - Repo: ibnusmanedoz/convo-studio (public). Pushes: explicit token URL (no "origin" remote).
 - CI: .github/workflows/build.yml -> :app:assembleRelease -> rolling release tag "latest"
-  asset ConvoStudio.apk (https://github.com/ibnusmanedoz/convo-studio/releases/latest/download/ConvoStudio.apk)
+  asset KashMoniVoices.apk (https://github.com/ibnusmanedoz/convo-studio/releases/latest/download/KashMoniVoices.apk)
 - Core is pure Java (app/src/main/java/com/kashmoni/convo/): EdgeTts, EdgeToken (Sec-MS-GEC v2),
   Dsp, WavWriter, ConvoScript, ConvoEngine, Mp3Decoder (Android MediaExtractor/MediaCodec).
 - UI: MainActivity.kt (Compose: script box, voices, rate, gap, lead, tail, master, Generate,
@@ -15,19 +16,26 @@ No paid API, no server, no API key.
 - Local JVM test tools (not shipped, gitignored): jvmtest/ (PipelineTest + FfmpegDecoder), jvmlib/.
 - Local Gradle cannot run :app (no Android SDK in Termux); :app is verified only by CI.
 
-## Version / status (2026-12-14)
-- First working APK: CI run 49410468283 green on commit da8ed0e; release "latest"
-  ConvoStudio.apk 6.5 MB; copied to phone /sdcard/Download/ConvoStudio.apk and installer opened.
-- JVM end-to-end test passed earlier: 22 lines, 67.0 s, voices en-US-AvaMultilingualNeural /
-  en-US-RogerNeural, gap 0.35, lead 0.8, tail 1.2, master warm; RMS 0.0710, peak 0.8477.
+## Version / status (2026-12-15)
+- v1.1.0 (versionCode 2). CI run 8 green on commit b498be3. Asset KashMoniVoices.apk (~6.5 MB)
+  downloaded to /sdcard/Download/KashMoniVoices.apk; installer opened from Termux.
+- App renamed to Kash Moni Voices (app_name, header, README). Engine selector: Edge · online /
+  Phone · offline. AndroidTts.java wraps TextToSpeech (phone: voices, synthesizeToFile -> WAV).
+- Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
-- 2026-12-14 da8ed0e: hoist LocalContext in ResultCard (composable call inside onClick compile error).
-- 2026-12-14 7af13f6: remove duplicate ic_launcher_background color resource.
-- 2026-12-14 e9a6eda: initial scaffold + workflow.
+- 2026-12-15 b498be3: AndroidTts compile fixes (Set<Voice> getVoices, setSpeechRate/setPitch instead
+  of nonexistent KEY_PARAM_RATE/PITCH).
+- 2026-12-15 bcc6fb3: chooseEngine (was setEngine, JVM clash with engine property); 9ecbac5 restored
+  @Composable on VoiceDropdown; f66bcb0/4189290 fixed duplicate @Composable on EngineButton.
+- 2026-12-14: offline phone engine, 3-file output (mix/A/B), Save all 3, rename v1.1.0.
+- 2026-12-14 da8ed0e: hoist LocalContext in ResultCard; 7af13f6 duplicate color resource; e9a6eda scaffold.
 
 ## Known problems
-- Not yet tested on the phone with a real generation (install was just triggered).
+- Not yet verified end-to-end on the phone: need to tap Install, then test Edge and Phone engines,
+  the 3-file list, Save all 3, Share.
+- Pitch param is ignored by the phone Android engine (only rate is applied).
+- Theme name is still Theme.ConvoStudio (cosmetic).
 
 ## Next steps
 - Install APK, run a short 2-speaker script, check timing/mastering and that Save WAV and Share work.
