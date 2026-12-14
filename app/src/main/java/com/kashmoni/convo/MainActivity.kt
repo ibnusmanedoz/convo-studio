@@ -217,7 +217,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Switches between the online Edge voices and the phone's own offline voices. */
-    fun setEngine(e: String) {
+    fun chooseEngine(e: String) {
         if (engine == e || busy) return
         error = null
         if (e == "edge") {
@@ -532,8 +532,8 @@ fun ConvoScreen(vm: ConvoViewModel) {
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            EngineButton("Edge · online", vm.engine == "edge", Modifier.weight(1f)) { vm.setEngine("edge") }
-            EngineButton("Phone · offline", vm.engine == "phone", Modifier.weight(1f)) { vm.setEngine("phone") }
+            EngineButton("Edge · online", vm.engine == "edge", Modifier.weight(1f)) { vm.chooseEngine("edge") }
+            EngineButton("Phone · offline", vm.engine == "phone", Modifier.weight(1f)) { vm.chooseEngine("phone") }
         }
         Text(
             if (vm.engine == "phone")
