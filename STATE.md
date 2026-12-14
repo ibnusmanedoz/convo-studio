@@ -17,13 +17,19 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app (no Android SDK in Termux); :app is verified only by CI.
 
 ## Version / status (2026-12-15)
-- v1.1.0 (versionCode 2). CI run 8 green on commit b498be3. Asset KashMoniVoices.apk (~6.5 MB)
+- v1.2.0 (versionCode 3). CI run 9 green on commit 3709e0f. Asset KashMoniVoices.apk (~6.5 MB)
   downloaded to /sdcard/Download/KashMoniVoices.apk; installer opened from Termux.
+- Output names (ConvoScript.outputNames, tested on JVM): KMV_<yyyy-MM-dd_HHmm>_<title-slug|conversation>_
+  <1-MIX|2-SPEAKER-A|3-SPEAKER-B>_<voiceSlug[+voiceSlug]>.wav  e.g.
+  KMV_2026-12-15_0030_lovers-checking-in-after-work_1-MIX_us-avamultilingual+us-roger.wav.
+  Same names are used in cacheDir/out (old files deleted) and in Download/KashMoniVoices.
+  There is NO in-app script generator: only the Script editor pre-filled with DEFAULT_SCRIPT.
 - App renamed to Kash Moni Voices (app_name, header, README). Engine selector: Edge · online /
   Phone · offline. AndroidTts.java wraps TextToSpeech (phone: voices, synthesizeToFile -> WAV).
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 3709e0f: distinct self-describing output file names (v1.2.0); README naming section.
 - 2026-12-15 b498be3: AndroidTts compile fixes (Set<Voice> getVoices, setSpeechRate/setPitch instead
   of nonexistent KEY_PARAM_RATE/PITCH).
 - 2026-12-15 bcc6fb3: chooseEngine (was setEngine, JVM clash with engine property); 9ecbac5 restored
@@ -36,6 +42,8 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
   the 3-file list, Save all 3, Share.
 - Pitch param is ignored by the phone Android engine (only rate is applied).
 - Theme name is still Theme.ConvoStudio (cosmetic).
+- User expects "in-app script generation" — not built yet; ask what they want (offline template
+  generator from a topic vs. AI/API-written script).
 
 ## Next steps
 - Install APK, run a short 2-speaker script, check timing/mastering and that Save WAV and Share work.
