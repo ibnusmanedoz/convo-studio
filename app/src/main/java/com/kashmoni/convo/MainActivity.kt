@@ -616,6 +616,7 @@ private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = 
     }
 }
 
+@Composable
 private fun VoiceDropdown(label: String, value: String, voices: List<String>, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
