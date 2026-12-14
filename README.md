@@ -23,6 +23,18 @@ installs straight over the old Convo Studio build.
   for feeding a single voice into another call.
 - Output files are listed in the app: Share any one of them, or tap **Save all 3** to copy all
   three into `Download/KashMoniVoices`.
+- File names are distinct and describe themselves, so a mix and its two speaker tracks always stay
+  together and are easy to tell apart later (they sort by date, then by role):
+
+  ```
+  KMV_2026-12-15_0030_lovers-checking-in-after-work_1-MIX_us-ava+us-roger.wav
+  KMV_2026-12-15_0030_lovers-checking-in-after-work_2-SPEAKER-A_us-ava.wav
+  KMV_2026-12-15_0030_lovers-checking-in-after-work_3-SPEAKER-B_us-roger.wav
+  ```
+
+  `KMV_` = Kash Moni Voices, then the date and time of the take, the script's `# title:` slug
+  (`conversation` if there is no title), the track number and role (1-MIX / 2-SPEAKER-A /
+  3-SPEAKER-B) and the voice names. Phone voices show as `phone-en-us-x-sfg-local`.
 
 ## Build
 The APK is built by GitHub Actions on every push to `main`:

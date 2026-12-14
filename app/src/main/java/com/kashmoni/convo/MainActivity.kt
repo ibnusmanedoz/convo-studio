@@ -289,20 +289,29 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                         ConvoEngine.generate(script, opt, dec, prog)
                     }
                 }
-                val outDir = File(app.cacheDir, "out").apply { mkdirs() }
-                val mixF = File(outDir, "mix.wav")
-                val aF = File(outDir, "speaker-A.wav")
-                val bF = File(outDir, "speaker-B.wav")
+                // Distinct, self-describing names: KMV_<date>_<time>_<title>_<n>-<ROLE>_<voices>.wav
+                val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
+                val voiceA = cfg(script, "voiceA")
+                val voiceB = cfg(script, "voiceB")
+                val names = ConvoScript.outputNames(metaValue(script, "title") ?: "", voiceA, voiceB, stamp)
+                val outDir = File(app.cacheDir, "out")
+                val mixF = File(outDir, names[0])
+                val aF = File(outDir, names[1])
+                val bF = File(outDir, names[2])
                 withContext(Dispatchers.IO) {
+                    outDir.mkdirs()
+                    outDir.listFiles()?.forEach { if (it != mixF && it != aF && it != bF) it.delete() }
                     WavWriter.writeMono(mixF, res.mix, res.sr)
                     WavWriter.writeMono(aF, res.stemA, res.sr)
                     WavWriter.writeMono(bF, res.stemB, res.sr)
                 }
                 mixFile = mixF
+                val nA = shortVoice(voiceA)
+                val nB = shortVoice(voiceB)
                 outputs = listOf(
-                    OutFile("Mix — both voices", "mix", mixF),
-                    OutFile("Speaker A — separated track", "speaker-A", aF),
-                    OutFile("Speaker B — separated track", "speaker-B", bF)
+                    OutFile("1 · Mix — both voices ($nA + $nB)", "MIX", mixF),
+                    OutFile("2 · Speaker A only — $nA", "SPEAKER-A", aF),
+                    OutFile("3 · Speaker B only — $nB", "SPEAKER-B", bF)
                 )
                 cues = res.cues
                 report = res.report
@@ -405,13 +414,12 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         if (list.isEmpty()) return
         viewModelScope.launch {
             val msg = try {
-                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
                 val where = withContext(Dispatchers.IO) {
                     val app = getApplication<Application>()
                     if (Build.VERSION.SDK_INT >= 29) {
                         val resolver = app.contentResolver
                         for (o in list) {
-                            val name = "kashmoni-voices-$stamp-${o.role}.wav"
+                            val name = o.file.name
                             val values = ContentValues().apply {
                                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                                 put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-wav")
@@ -428,7 +436,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "KashMoniVoices")
                         if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("cannot create ${dir.absolutePath}")
                         for (o in list) {
-                            val outFile = File(dir, "kashmoni-voices-$stamp-${o.role}.wav")
+                            val outFile = File(dir, o.file.name)
                             o.file.inputStream().use { input -> outFile.outputStream().use { input.copyTo(it) } }
                         }
                         dir.absolutePath
@@ -735,7 +743,7 @@ private fun ResultCard(vm: ConvoViewModel, onToast: (String) -> Unit) {
                 }
             }
             Text(
-                "Tap Save all 3 to copy the mix and both separated tracks into Download/KashMoniVoices.",
+                "Save all 3 copies these exact names into Download/KashMoniVoices, so the mix and both speaker tracks stay together and easy to tell apart.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

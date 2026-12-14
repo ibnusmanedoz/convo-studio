@@ -104,4 +104,56 @@ public final class ConvoScript {
         for (String k : DEFAULTS.keySet()) if (canon.equalsIgnoreCase(k)) return k;
         return key;
     }
+
+    /** Prefix every output file starts with, so the three files of one take sort together. */
+    public static final String FILE_PREFIX = "KMV_";
+
+    /** File-name safe text: lowercase letters and digits joined by single dashes ("" if nothing is left). */
+    public static String slug(String text, int maxLen) {
+        if (text == null) return "";
+        String s = text.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-+", "").replaceAll("-+$", "");
+        if (maxLen > 0 && s.length() > maxLen) {
+            s = s.substring(0, maxLen);
+            int cut = s.lastIndexOf('-');
+            if (cut > maxLen / 2) s = s.substring(0, cut);
+            s = s.replaceAll("-+$", "");
+        }
+        return s;
+    }
+
+    /** Voice id reduced to something short and file-safe: us-avamultilingual, phone-en-us-x-sfg-local. */
+    public static String voiceSlug(String id) {
+        if (id == null) return "";
+        String s = id.trim();
+        if (s.startsWith("phone:")) return slug("phone-" + s.substring(6), 28);
+        s = s.replaceAll("(?i)^en-", "").replaceAll("(?i)Neural$", "");
+        return slug(s, 24);
+    }
+
+    /**
+     * Distinct, self-describing names for one take (mix, speaker A track, speaker B track):
+     *
+     *   KMV_2026-12-15_0030_lovers-checking-in-after-work_1-MIX_us-ava+us-roger.wav
+     *   KMV_2026-12-15_0030_lovers-checking-in-after-work_2-SPEAKER-A_us-ava.wav
+     *   KMV_2026-12-15_0030_lovers-checking-in-after-work_3-SPEAKER-B_us-roger.wav
+     *
+     * stamp is the date+time of the take, e.g. "2026-12-15_0030".
+     */
+    public static String[] outputNames(String title, String voiceA, String voiceB, String stamp) {
+        String st = stamp == null ? "" : stamp.trim().replaceAll("[^0-9A-Za-z_-]", "").replaceAll("-+", "-");
+        if (st.isEmpty()) st = "0000-00-00_0000";
+        String t = slug(title, 36);
+        if (t.isEmpty()) t = "conversation";
+        String a = voiceSlug(voiceA);
+        String b = voiceSlug(voiceB);
+        if (a.isEmpty()) a = "voice-a";
+        if (b.isEmpty()) b = "voice-b";
+        String base = FILE_PREFIX + st + "_" + t + "_";
+        return new String[]{
+                base + "1-MIX_" + a + "+" + b + ".wav",
+                base + "2-SPEAKER-A_" + a + ".wav",
+                base + "3-SPEAKER-B_" + b + ".wav"
+        };
+    }
 }
