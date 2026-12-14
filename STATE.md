@@ -42,6 +42,8 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
   (Result.streamed/cancelled, Cancelled exception). AI UI: Length chips 5/15/30/45 min, shows parts
   and worst-case $ for the job, Stop; daily cap counts all parts. Generate has progress + Stop.
   UI moved to ConvoUi.kt, two-pane (BoxWithConstraints >= 760dp) or one column, simpler styling.
+  CI run 12 green on 9454701 (first run failed: fmtTime brace cut by the UI split). APK is
+  /sdcard/Download/KashMoniVoices-1.3.0.apk. NOT yet tested on the phone (30-min render pending).
 - 2026-12-15 v1.2.1 live: run 10 failed (duplicate @Composable / EngineButton lost its annotation),
   fixed in 5c28915, run 11 success. Probe of the endpoint with a bad key -> 401, JSON error
   shape confirmed. Still to test: real key call, card layout on a small screen, library load/delete.
