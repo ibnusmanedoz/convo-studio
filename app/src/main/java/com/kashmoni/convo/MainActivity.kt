@@ -604,7 +604,6 @@ fun ConvoScreen(vm: ConvoViewModel) {
 }
 
 @Composable
-@Composable
 private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     if (selected) {
         Button(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
