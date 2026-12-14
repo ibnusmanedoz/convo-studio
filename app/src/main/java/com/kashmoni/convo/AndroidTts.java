@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -79,7 +80,7 @@ public final class AndroidTts {
         });
 
         // Collect installed English voices that do not need a network connection.
-        List<Voice> all = null;
+        Set<Voice> all = null;
         for (int attempt = 0; attempt < 3 && (all == null || all.isEmpty()); attempt++) {
             try { all = tts.getVoices(); } catch (Throwable ignored) { }
             if (all == null || all.isEmpty()) Thread.sleep(300);
@@ -117,11 +118,11 @@ public final class AndroidTts {
 
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
-        params.putFloat(TextToSpeech.Engine.KEY_PARAM_RATE, clampRate(rate));
-        params.putFloat(TextToSpeech.Engine.KEY_PARAM_PITCH, 1.0f);
 
         synchronized (lock) {
             tts.setVoice(v);
+            tts.setSpeechRate(clampRate(rate));
+            tts.setPitch(1.0f);
             String uid = "kmv" + seq.incrementAndGet();
             File f = new File(tmpDir, uid + ".wav");
             if (f.exists()) f.delete();
