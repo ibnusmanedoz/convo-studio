@@ -36,6 +36,9 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 v1.2.1 live: run 10 failed (duplicate @Composable / EngineButton lost its annotation),
+  fixed in f9... commit, run 11 success. Probe of the endpoint with a bad key -> 401, JSON error
+  shape confirmed. Still to test: real key call, card layout on a small screen, library load/delete.
 - 2026-12-15 v1.2.1: AI script writer card (OpenRouter/DeepSeek), saved-script library; prices in
   ScriptWriter.price() refreshed against or_models.json (v4-flash 0.09/0.18, -0731 0.06/0.18,
   v4.1-flash 0.10/0.48, v4.1-flash-1017 0.03/0.26, v4.1-flash-1214 0.10/0.40, v4-pro 0.75/1.56).
