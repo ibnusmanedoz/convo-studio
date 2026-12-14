@@ -36,6 +36,12 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 v1.3.0 (versionCode 5) in CI: long scripts (up to ~1 h). ScriptWriter multi-part
+  writeLong (1000 tok/part, 46 lines/part, 4 min/part clamp 1..12, per-part prompts, Result.cancelled);
+  Dsp.Masterer + WavWriter.Stream; ConvoEngine.generateToFiles streams chunk by chunk
+  (Result.streamed/cancelled, Cancelled exception). AI UI: Length chips 5/15/30/45 min, shows parts
+  and worst-case $ for the job, Stop; daily cap counts all parts. Generate has progress + Stop.
+  UI moved to ConvoUi.kt, two-pane (BoxWithConstraints >= 760dp) or one column, simpler styling.
 - 2026-12-15 v1.2.1 live: run 10 failed (duplicate @Composable / EngineButton lost its annotation),
   fixed in 5c28915, run 11 success. Probe of the endpoint with a bad key -> 401, JSON error
   shape confirmed. Still to test: real key call, card layout on a small screen, library load/delete.

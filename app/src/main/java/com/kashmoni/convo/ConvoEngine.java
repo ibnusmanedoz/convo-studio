@@ -39,6 +39,12 @@ public final class ConvoEngine {
         public String gap, lead, tail, master;
         public int jobs = 4;
         public File cacheDir;
+        public java.util.function.BooleanSupplier cancel;   // checked between lines and chunks
+    }
+
+    /** Thrown when Options.cancel said stop; nothing has been written to the output files yet. */
+    public static class Cancelled extends Exception {
+        public Cancelled() { super("Cancelled"); }
     }
 
     public static class Cue {
@@ -54,6 +60,7 @@ public final class ConvoEngine {
         public float total;
         public String report, transcript;
         public int countA, countB;
+        public boolean streamed;      // true when generateToFiles wrote the audio itself (stems/mix are null)
     }
 
     private ConvoEngine() {}
@@ -205,6 +212,228 @@ public final class ConvoEngine {
                 cfg.get("voiceA"), cfg.get("voiceB"), gapDefault, lead, tail, masterMode);
         if (progress != null) progress.update("Done — " + String.format(Locale.US, "%.1f s", total));
         return res;
+    }
+
+
+    /**
+     * Long-script renderer: never holds the whole timeline in memory.
+     * 1. synthesize every line in parallel, each cleaned clip saved as raw float PCM in a temp dir (length only kept in RAM)
+     * 2. lay out the timeline from those lengths
+     * 3. stream the timeline in ~10 s chunks through the master EQ twice: pass 1 finds the mix peak,
+     *    pass 2 scales (if needed) and writes mix, stem A and stem B straight to WAV files.
+     * Same numbers as generate(); only the memory use differs.
+     */
+    public static Result generateToFiles(String script, Options opt, Decoder dec, Progress progress,
+                                         File mixOut, File aOut, File bOut) throws Exception {
+        return generateToFiles(script, opt, dec, progress, ConvoEngine::synthDefault, mixOut, aOut, bOut);
+    }
+
+    public static Result generateToFiles(String script, Options opt, Decoder dec, Progress progress, Synth synth,
+                                         File mixOut, File aOut, File bOut) throws Exception {
+        if (opt == null) opt = new Options();
+        ConvoScript.Parsed parsed = ConvoScript.parse(script);
+
+        Map<String, String> cfg = new HashMap<>(ConvoScript.DEFAULTS);
+        cfg.putAll(parsed.meta);
+        putIf(cfg, "voiceA", opt.voiceA);
+        putIf(cfg, "voiceB", opt.voiceB);
+        putIf(cfg, "rateA", opt.rateA);
+        putIf(cfg, "rateB", opt.rateB);
+        putIf(cfg, "pitchA", opt.pitchA);
+        putIf(cfg, "pitchB", opt.pitchB);
+        putIf(cfg, "gap", opt.gap);
+        putIf(cfg, "lead", opt.lead);
+        putIf(cfg, "tail", opt.tail);
+        putIf(cfg, "master", opt.master);
+        if (cfg.get("master") == null) cfg.put("master", "warm");
+
+        float gapDefault = parseFloat(cfg.get("gap"), 0.4f, "gap");
+        float lead = parseFloat(cfg.get("lead"), 1.0f, "lead");
+        float tail = parseFloat(cfg.get("tail"), 1.0f, "tail");
+        String masterMode = cfg.get("master").trim().toLowerCase(Locale.US);
+        if (!masterMode.equals("warm") && !masterMode.equals("phone") && !masterMode.equals("none")) {
+            throw new IllegalArgumentException("Unknown master mode \"" + masterMode + "\" (use warm, phone or none)");
+        }
+
+        final List<ConvoScript.Line> lines = parsed.lines;
+        final int n = lines.size();
+        final File pcmDir = new File(opt.cacheDir != null ? opt.cacheDir : new File(System.getProperty("java.io.tmpdir", ".")), "pcm-stream");
+        deleteTree(pcmDir);
+        if (!pcmDir.mkdirs() && !pcmDir.isDirectory()) throw new IOException("Cannot create temp dir " + pcmDir);
+
+        final File[] pcm = new File[n];
+        final int[] clipLen = new int[n];
+        try {
+            // ---- 1. synthesize + clean, in parallel, straight to disk
+            final File cacheDirTmp = opt.cacheDir;
+            final Synth engine = synth != null ? synth : ConvoEngine::synthDefault;
+            final java.util.function.BooleanSupplier cancel = opt.cancel;
+            ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, opt.jobs));
+            List<Future<Integer>> futures = new ArrayList<>();
+            final AtomicInteger doneCount = new AtomicInteger();
+            if (progress != null) progress.update("Starting… 0/" + n + " lines");
+            for (int i = 0; i < n; i++) {
+                final int idx = i;
+                final ConvoScript.Line ln = lines.get(i);
+                final String voice = paramOr(ln, "voice", cfg.get("voice" + ln.spk));
+                final String rate = paramOr(ln, "rate", cfg.get("rate" + ln.spk));
+                final String pitch = paramOr(ln, "pitch", cfg.get("pitch" + ln.spk));
+                pcm[idx] = new File(pcmDir, String.format(Locale.US, "%05d.f32", idx));
+                futures.add(pool.submit(new Callable<Integer>() {
+                    @Override public Integer call() throws Exception {
+                        if (cancel != null && cancel.getAsBoolean()) throw new Cancelled();
+                        byte[] mp3 = synthCached(ln.text, voice, rate, pitch, cacheDirTmp, engine);
+                        float[] clip = dec.decodeMp3(mp3);
+                        clip = Dsp.trimSilence(clip, SR);
+                        clip = Dsp.level(clip);
+                        java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(clip.length * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                        bb.asFloatBuffer().put(clip);
+                        try (java.io.FileOutputStream fo = new java.io.FileOutputStream(pcm[idx])) { fo.write(bb.array()); }
+                        int d = doneCount.incrementAndGet();
+                        if (progress != null) progress.update("Synthesized " + d + "/" + n + " lines");
+                        return clip.length;
+                    }
+                }));
+            }
+            pool.shutdown();
+            try {
+                for (int i = 0; i < n; i++) clipLen[i] = futures.get(i).get();
+            } catch (ExecutionException e) {
+                Throwable c = e.getCause();
+                if (c instanceof Exception) throw (Exception) c;
+                throw new IOException(String.valueOf(c));
+            } finally {
+                pool.shutdownNow();
+            }
+
+            // ---- 2. lay out on a single timeline: strict turn taking, no overlap
+            if (progress != null) progress.update("Laying out timeline…");
+            float t = lead;
+            List<Cue> cues = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                ConvoScript.Line ln = lines.get(i);
+                Cue c = new Cue();
+                c.index = i + 1;
+                c.spk = ln.spk;
+                c.text = ln.text;
+                c.voice = paramOr(ln, "voice", cfg.get("voice" + ln.spk));
+                c.dur = clipLen[i] / (float) SR;
+                c.start = t;
+                c.end = t + c.dur;
+                String pause = ln.params.get("pause");
+                c.pauseAfter = pause != null ? parseFloat(pause, gapDefault, "pause") : gapDefault;
+                t = c.end + c.pauseAfter;
+                cues.add(c);
+            }
+            float total = t + tail;
+            int len = Math.round(total * SR) + 1;
+
+            // ---- 3. master + mix in chunks: pass 1 peak, pass 2 scale + write
+            final int CH = 10 * SR;
+            final float[] xa = new float[CH], xb = new float[CH], xm = new float[CH];
+            if (progress != null) progress.update("Mastering (" + masterMode + ")…");
+            if (cancel != null && cancel.getAsBoolean()) throw new Cancelled();
+            float pk = runChunks(cues, pcm, clipLen, len, CH, SR, masterMode, xa, xb, xm, null, null);
+            float g = pk > 0.98f ? 0.98f / pk : 1f;
+
+            if (cancel != null && cancel.getAsBoolean()) throw new Cancelled();
+            WavWriter.Stream mixW = new WavWriter.Stream(mixOut, SR);
+            WavWriter.Stream aW = new WavWriter.Stream(aOut, SR);
+            WavWriter.Stream bW = new WavWriter.Stream(bOut, SR);
+            try {
+                runChunks(cues, pcm, clipLen, len, CH, SR, masterMode, xa, xb, xm, g, new WavWriter.Stream[]{mixW, aW, bW});
+            } finally {
+                closeQuietly(mixW); closeQuietly(aW); closeQuietly(bW);
+            }
+            // drop the temp PCM right away: long scripts take a lot of disk
+            deleteTree(pcmDir);
+
+            Result res = new Result();
+            res.streamed = true;
+            res.cues = cues;
+            res.total = total;
+            StringBuilder tr = new StringBuilder();
+            int countA = 0, countB = 0;
+            for (Cue c : cues) {
+                if ("A".equals(c.spk)) countA++; else countB++;
+                tr.append(String.format(Locale.US, "[%6.2f - %6.2f] %s: %s\n", c.start, c.end, c.spk, c.text));
+            }
+            res.countA = countA;
+            res.countB = countB;
+            res.transcript = tr.toString();
+            res.report = String.format(Locale.US,
+                    "%d lines (%d A / %d B), %.1f s\nA: %s\nB: %s\ngap %.2f s · lead %.1f s · tail %.1f s · master %s",
+                    n, countA, countB, total,
+                    cfg.get("voiceA"), cfg.get("voiceB"), gapDefault, lead, tail, masterMode);
+            if (progress != null) progress.update("Done — " + String.format(Locale.US, "%.1f s", total));
+            return res;
+        } finally {
+            deleteTree(pcmDir);
+        }
+    }
+
+    /** One chunked pass over the timeline. streams != null -> write the scaled chunks; returns the mix peak. */
+    private static float runChunks(List<Cue> cues, File[] pcm, int[] clipLen, int len, int CH, int SR, String masterMode,
+                                   float[] a, float[] b, float[] m, Float gain, WavWriter.Stream[] streams) throws Exception {
+        Dsp.Masterer ma = Dsp.masterer(SR, masterMode), mb = Dsp.masterer(SR, masterMode);
+        int n = cues.size();
+        float pk = 0;
+        byte[] io = new byte[CH * 4];
+        int ci = 0;
+        for (int cs = 0; cs < len; cs += CH) {
+            int cn = Math.min(CH, len - cs);
+            int ce = cs + cn;
+            java.util.Arrays.fill(a, 0f); java.util.Arrays.fill(b, 0f);
+            while (ci < n && Math.round(cues.get(ci).start * SR) + clipLen[ci] <= cs) ci++;
+            for (int j = ci; j < n; j++) {
+                Cue c = cues.get(j);
+                int s = Math.round(c.start * SR);
+                if (s >= ce) break;
+                int e = s + clipLen[j];
+                int from = Math.max(cs, s), to = Math.min(ce, e);
+                if (to <= from) continue;
+                float[] tgt = "A".equals(c.spk) ? a : b;
+                readPcm(pcm[j], from - s, tgt, from - cs, to - from, io);
+            }
+            float[] fa = java.util.Arrays.copyOfRange(a, 0, cn), fb = java.util.Arrays.copyOfRange(b, 0, cn);
+            ma.run(fa); mb.run(fb);
+            float[] fm = new float[cn];
+            for (int i = 0; i < cn; i++) {
+                float v = fa[i] + fb[i];
+                fm[i] = v;
+                pk = Math.max(pk, Math.abs(v));
+            }
+            if (streams != null) {
+                float g = gain == null ? 1f : gain;
+                if (g != 1f) for (int i = 0; i < cn; i++) { fa[i] *= g; fb[i] *= g; fm[i] *= g; }
+                streams[0].write(fm, 0, cn);
+                streams[1].write(fa, 0, cn);
+                streams[2].write(fb, 0, cn);
+            }
+        }
+        return pk;
+    }
+
+    private static void readPcm(File f, int sampleOffset, float[] dst, int dstOff, int count, byte[] io) throws IOException {
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            raf.seek((long) sampleOffset * 4);
+            int bytes = count * 4;
+            if (io.length < bytes) io = new byte[bytes];  // grows for oversized chunks only
+            raf.readFully(io, 0, bytes);
+            java.nio.FloatBuffer fb = java.nio.ByteBuffer.wrap(io, 0, bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+            fb.get(dst, dstOff, count);
+        }
+    }
+
+    private static void closeQuietly(WavWriter.Stream s) {
+        try { s.close(); } catch (IOException ignore) { }
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
     }
 
     // ------------------------------------------------------------------ helpers

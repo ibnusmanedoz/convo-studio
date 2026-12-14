@@ -85,7 +85,7 @@ Gradle wrapper, AGP 8.11.1, Kotlin 2.0.20, Compose BOM 2024.09.02, minSdk 26.
 ## Layout
 - `app/src/main/java/com/kashmoni/convo/` — core, pure Java: `EdgeTts`, `EdgeToken`,
   `ConvoScript`, `ConvoEngine`, `Dsp`, `WavWriter`; Android-only `Mp3Decoder`, `AndroidTts`
-  (offline phone voices); Compose UI in `MainActivity.kt`.
+  (offline phone voices); Compose UI in `ConvoUi.kt` (state/logic in `MainActivity.kt`).
 - `jvmtest/` — desktop test harness (uses ffmpeg to decode) used during development. Not shipped.
 
 ## Use on the phone

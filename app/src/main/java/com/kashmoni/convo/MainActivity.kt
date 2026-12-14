@@ -181,6 +181,8 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     var aiError by mutableStateOf<String?>(null)
     var aiCap by mutableStateOf(aiPrefs.getFloat("cap", 0.05f))
     var aiSpent by mutableStateOf(aiPrefs.getFloat(spendKey(), 0f))
+    var aiMinutes by mutableStateOf(aiPrefs.getInt("minutes", 30))
+    @Volatile private var aiCancel = false
     var library by mutableStateOf<List<File>>(emptyList())
 
     // "edge" = online natural voices, "phone" = phone TTS (offline, no internet, no API)
@@ -284,6 +286,20 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     /** Worst-case price of one tap: today's real prompt size is not known before the call. */
     fun aiCeiling(): Double = ScriptWriter.estimateCost(aiModel, 320, ScriptWriter.MAX_TOKENS)
 
+    /** Number of small API calls a full script needs for the chosen length. */
+    fun aiParts(): Int = ScriptWriter.partsForMinutes(aiMinutes)
+
+    fun aiSetMinutes(m: Int) {
+        aiMinutes = m
+        aiPrefs.edit().putInt("minutes", m).apply()
+        aiError = null
+    }
+
+    /** Worst-case price of the whole script (all parts). */
+    fun aiJobCeiling(): Double { val c = aiCeiling(); return if (c < 0) -1.0 else c * aiParts() }
+
+    fun cancelAi() { if (aiBusy) { aiCancel = true; aiInfo = "Stopping after this part…" } }
+
     fun aiRememberKey() {
         aiPrefs.edit().putString("key", aiKey.trim()).apply()
         aiError = null
@@ -349,38 +365,55 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         if (topic.isEmpty()) { aiError = "Type a topic, e.g. two friends stuck in traffic."; return }
         val day = spendKey()
         val spentNow = aiPrefs.getFloat(day, 0f)
+        val parts = aiParts()
+        val job = aiJobCeiling()
         if (spentNow >= aiCap) {
             aiError = "Daily AI budget reached ($" + String.format(Locale.US, "%.2f", aiCap) + "). Raise the cap or wait until tomorrow."
             return
         }
+        if (job >= 0 && spentNow + job > aiCap) {
+            aiError = "A " + aiMinutes + "-min script needs " + parts + " parts and can cost up to $" +
+                String.format(Locale.US, "%.4f", job) + ". That passes today's cap of $" +
+                String.format(Locale.US, "%.2f", aiCap) + " (spent $" + String.format(Locale.US, "%.4f", spentNow) +
+                "). Raise the cap, shorten the script or use a cheaper model."
+            return
+        }
         aiError = null
-        aiInfo = "Writing…"
+        aiCancel = false
+        aiInfo = if (parts > 1) "Writing part 1 of $parts…" else "Writing…"
         aiBusy = true
-        aiPrefs.edit().putString("model", aiModel.trim()).apply()
+        val model = aiModel.trim()
+        aiPrefs.edit().putString("model", model).apply()
         viewModelScope.launch {
             try {
-                val r = withContext(Dispatchers.IO) { ScriptWriter.write(key, aiModel, topic, aiTone, null) }
-                val merged = keepAudioMeta(script, r.script)
-                script = merged
-                val charge = when {
-                    r.costUsd >= 0 -> r.costUsd
-                    else -> aiCeiling().let { if (it >= 0) it else 0.001 }   // unknown model: charge the ceiling
+                val r = withContext(Dispatchers.IO) {
+                    ScriptWriter.writeLong(key, model, topic, aiTone, null, parts,
+                        ScriptWriter.PartProgress { msg, _, _ -> aiInfo = msg },
+                        java.util.function.BooleanSupplier { aiCancel })
                 }
-                val total = spentNow + charge.toFloat()
-                aiPrefs.edit().putFloat(day, total).apply()
-                aiSpent = total
+                // when stopped early, keep the parts already written in the editor
+                script = keepAudioMeta(script, r.script)
+                val done = maxOf(1, r.partsDone)
+                val charge = if (r.costUsd >= 0) r.costUsd else {
+                    val c = aiCeiling(); if (c >= 0) c * done else 0.001   // unknown model: charge the ceiling per part
+                }
+                val totalCharged = spentNow + charge.toFloat()
+                aiPrefs.edit().putFloat(day, totalCharged).apply()
+                aiSpent = totalCharged
                 // keep every written script on the phone -> regenerate any time with the offline engine, free
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
-                val title = metaValue(merged, "title") ?: "conversation"
-                try { File(libraryDir(), "KMV_" + stamp + "_" + ConvoScript.slug(title, 28) + ".txt").writeText(merged) } catch (_: Throwable) {}
+                val title = metaValue(script, "title") ?: "conversation"
+                try { File(libraryDir(), "KMV_" + stamp + "_" + ConvoScript.slug(title, 28) + ".txt").writeText(script) } catch (_: Throwable) {}
                 refreshLibrary()
-                val lines = r.script.lines().count { it.startsWith("A:") || it.startsWith("B:") }
+                val lines = script.lines().count { it.startsWith("A:") || it.startsWith("B:") }
                 aiInfo = buildString {
-                    append(lines).append(" lines · in ").append(r.promptTokens)
+                    if (r.cancelled) append("Stopped early · ")
+                    append(lines).append(" lines · ").append(r.partsDone).append(" of ").append(parts).append(" parts")
+                    append(" · in ").append(r.promptTokens)
                     if (r.cachedTokens > 0) append(" (").append(r.cachedTokens).append(" cached)")
                     append(" / out ").append(r.completionTokens)
-                    if (r.costUsd >= 0) append(" · call $").append(String.format(Locale.US, "%.5f", r.costUsd))
-                    append(" · today $").append(String.format(Locale.US, "%.5f", total))
+                    if (r.costUsd >= 0) append(" · cost $").append(String.format(Locale.US, "%.5f", r.costUsd))
+                    append(" · today $").append(String.format(Locale.US, "%.5f", totalCharged))
                 }
             } catch (e: ScriptWriter.ApiException) {
                 aiInfo = ""
@@ -399,19 +432,40 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    @Volatile private var cancelRequested = false
+
+    /** Stop a running render: synthesis stops at the next line, mastering at the next chunk. */
+    fun cancelGenerate() {
+        if (busy) { cancelRequested = true; progress = "Stopping…" }
+    }
+
     fun generate() {
         if (busy) return
         error = null
+        cancelRequested = false
         busy = true
         progress = "Reading script…"
         stopPlayback(reset = true)
         val app = getApplication<Application>()
+        val scriptNow = script
         viewModelScope.launch {
             try {
+                // names are known before rendering, so the engine can stream straight into the WAV files
+                val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
+                val voiceA = cfg(scriptNow, "voiceA")
+                val voiceB = cfg(scriptNow, "voiceB")
+                val names = ConvoScript.outputNames(metaValue(scriptNow, "title") ?: "", voiceA, voiceB, stamp)
+                val outDir = File(app.cacheDir, "out")
+                val mixF = File(outDir, names[0])
+                val aF = File(outDir, names[1])
+                val bF = File(outDir, names[2])
+                val usePhone = engine == "phone"
                 val res = withContext(Dispatchers.IO) {
+                    outDir.mkdirs()
+                    outDir.listFiles()?.forEach { if (it != mixF && it != aF && it != bF) it.delete() }
                     val opt = ConvoEngine.Options()
                     opt.jobs = 4
-                    val usePhone = engine == "phone"
+                    opt.cancel = java.util.function.BooleanSupplier { cancelRequested }
                     opt.cacheDir = File(app.cacheDir, if (usePhone) "clips-phone" else "clips-edge").apply { mkdirs() }
                     // Phone TTS returns WAV; Edge returns MP3. One decoder handles both.
                     val dec = ConvoEngine.Decoder { bytes ->
@@ -421,27 +475,12 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                     val prog = ConvoEngine.Progress { msg -> progress = msg }
                     if (usePhone) {
                         val tts = androidTts ?: throw IllegalStateException("Pick a phone voice first")
-                        ConvoEngine.generate(script, opt, dec, prog,
-                            ConvoEngine.Synth { text, voice, rate, pitch -> tts.synthesize(text, voice, rate, pitch) })
+                        ConvoEngine.generateToFiles(scriptNow, opt, dec, prog,
+                            ConvoEngine.Synth { text, voice, rate, pitch -> tts.synthesize(text, voice, rate, pitch) },
+                            mixF, aF, bF)
                     } else {
-                        ConvoEngine.generate(script, opt, dec, prog)
+                        ConvoEngine.generateToFiles(scriptNow, opt, dec, prog, mixF, aF, bF)
                     }
-                }
-                // Distinct, self-describing names: KMV_<date>_<time>_<title>_<n>-<ROLE>_<voices>.wav
-                val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
-                val voiceA = cfg(script, "voiceA")
-                val voiceB = cfg(script, "voiceB")
-                val names = ConvoScript.outputNames(metaValue(script, "title") ?: "", voiceA, voiceB, stamp)
-                val outDir = File(app.cacheDir, "out")
-                val mixF = File(outDir, names[0])
-                val aF = File(outDir, names[1])
-                val bF = File(outDir, names[2])
-                withContext(Dispatchers.IO) {
-                    outDir.mkdirs()
-                    outDir.listFiles()?.forEach { if (it != mixF && it != aF && it != bF) it.delete() }
-                    WavWriter.writeMono(mixF, res.mix, res.sr)
-                    WavWriter.writeMono(aF, res.stemA, res.sr)
-                    WavWriter.writeMono(bF, res.stemB, res.sr)
                 }
                 mixFile = mixF
                 val nA = shortVoice(voiceA)
@@ -453,9 +492,12 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 cues = res.cues
                 report = res.report
-                durationSec = res.mix.size / res.sr.toFloat()
+                durationSec = res.total
                 positionSec = 0f
                 progress = "Ready"
+            } catch (c: ConvoEngine.Cancelled) {
+                progress = ""
+                error = null
             } catch (t: Throwable) {
                 val msg = t.message ?: t.toString()
                 error = if (t is OutOfMemoryError) "Not enough memory for a script this long." else msg.replace("\n", " ")
@@ -627,423 +669,16 @@ fun withMeta(script: String, key: String, value: String): String {
     return lines.joinToString("\n")
 }
 
-private fun cfg(script: String, key: String): String =
+fun cfg(script: String, key: String): String =
     metaValue(script, key) ?: ConvoScript.DEFAULTS[key] ?: ""
 
-private fun shortVoice(id: String): String =
+fun shortVoice(id: String): String =
     if (id.startsWith(AndroidTts.PREFIX)) "Phone · " + id.removePrefix(AndroidTts.PREFIX)
     else id.removePrefix("en-").removeSuffix("Neural")
 
 /** One finished audio file the user can see, share or save. */
 data class OutFile(val label: String, val role: String, val file: File)
 
-private fun fmtTime(sec: Float): String {
+fun fmtTime(sec: Float): String {
     val s = if (sec < 0f) 0 else Math.round(sec)
     return String.format(Locale.US, "%d:%02d", s / 60, s % 60)
-}
-
-// ---------------------------------------------------------------------------------------------
-// UI
-// ---------------------------------------------------------------------------------------------
-
-@Composable
-fun ConvoScreen(vm: ConvoViewModel) {
-    val ctx = LocalContext.current
-    val scroll = rememberScrollState()
-
-    // API 26-28 need the storage permission to write into Downloads
-    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT < 29 &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Kash Moni Voices", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-        Text(
-            "Write a two-speaker script, tap Generate, and get the mix plus a separate track for each speaker.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            EngineButton("Edge · online", vm.engine == "edge", Modifier.weight(1f)) { vm.chooseEngine("edge") }
-            EngineButton("Phone · offline", vm.engine == "phone", Modifier.weight(1f)) { vm.chooseEngine("phone") }
-        }
-        Text(
-            if (vm.engine == "phone")
-                "Phone voices run fully offline (no internet, no API) using your phone's Text-to-speech voices. Lower quality than Edge. If none show up, install offline English voice data in Android Settings > Text-to-speech."
-            else
-                "Edge voices need an internet connection while generating. No account or API key.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        AiCard(vm)
-
-        if (vm.library.isNotEmpty()) {
-            LibraryRow(vm)
-        }
-
-        OutlinedTextField(
-            value = vm.script,
-            onValueChange = { vm.script = it },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp),
-            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
-            label = { Text("Script") }
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            VoiceDropdown(
-                label = "Voice A",
-                value = cfg(vm.script, "voiceA"),
-                voices = if (vm.engine == "phone") vm.phoneVoices else vm.voices,
-                modifier = Modifier.weight(1f)
-            ) { vm.script = withMeta(vm.script, "voiceA", it) }
-            VoiceDropdown(
-                label = "Voice B",
-                value = cfg(vm.script, "voiceB"),
-                voices = if (vm.engine == "phone") vm.phoneVoices else vm.voices,
-                modifier = Modifier.weight(1f)
-            ) { vm.script = withMeta(vm.script, "voiceB", it) }
-        }
-
-        TextButton(onClick = { vm.showAdvanced = !vm.showAdvanced }) {
-            Text(if (vm.showAdvanced) "Hide settings ▴" else "Settings: rate, gap, lead, tail, master ▾")
-        }
-        if (vm.showAdvanced) AdvancedSettings(vm)
-
-        Button(
-            onClick = { vm.generate() },
-            enabled = !vm.busy,
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) {
-            if (vm.busy) {
-                CircularProgressIndicator(modifier = Modifier.height(20.dp).padding(end = 10.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-            }
-            Text(if (vm.busy) "Generating…" else "Generate", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
-        if (vm.busy && vm.progress.isNotEmpty()) {
-            Text(vm.progress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-        }
-
-        vm.error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        }
-
-        if (vm.mixFile != null && !vm.busy) {
-            ResultCard(vm, onToast = { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() })
-        }
-
-        Text(
-            "Lines start with A: or B:. # voiceA / voiceB / rateA / rateB / gap / lead / tail / master set the defaults; " +
-                "per line you can add (pause=0.8, rate=+5%, pitch=-2Hz, voice=...).",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun AiCard(vm: ConvoViewModel) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Write a script with AI", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    val ceil = vm.aiCeiling()
-                    Text(
-                        "OpenRouter · DeepSeek · " + (if (ceil >= 0) "max $" + String.format(Locale.US, "%.4f", ceil) + " per tap" else "cost depends on the model") +
-                            " · today $" + String.format(Locale.US, "%.5f", vm.aiSpent),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = { vm.showAi = !vm.showAi }) { Text(if (vm.showAi) "Hide ▴" else "Open ▾") }
-            }
-
-            if (vm.showAi) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = vm.aiKey,
-                        onValueChange = { vm.aiKey = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("OpenRouter key (kept on this phone)") }
-                    )
-                    TextButton(onClick = { vm.aiRememberKey() }) { Text("Save") }
-                    if (vm.aiKey.isNotEmpty()) TextButton(onClick = { vm.aiForgetKey() }) { Text("Forget") }
-                }
-
-                OutlinedTextField(
-                    value = vm.aiTopic,
-                    onValueChange = { vm.aiTopic = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 3,
-                    label = { Text("Topic — what is the conversation about?") },
-                    placeholder = { Text("two friends stuck in traffic, one is late for a wedding") }
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = vm.aiTone,
-                        onValueChange = { vm.aiTone = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("Tone") }
-                    )
-                    CapPicker(vm, Modifier.weight(1f))
-                }
-                OutlinedTextField(
-                    value = vm.aiModel,
-                    onValueChange = { vm.aiModel = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Model id (OpenRouter)") }
-                )
-
-                Button(
-                    onClick = { vm.writeWithAi() },
-                    enabled = !vm.aiBusy && !vm.busy,
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                ) {
-                    if (vm.aiBusy) CircularProgressIndicator(modifier = Modifier.height(18.dp).padding(end = 8.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    Text(if (vm.aiBusy) "Writing…" else "Write script", fontWeight = FontWeight.Bold)
-                }
-                vm.aiInfo.takeIf { it.isNotEmpty() && it != "Writing…" }?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                }
-                vm.aiError?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-                Text(
-                    "One call per tap, nothing is sent until you tap Write script. The instruction block is the same every time so OpenRouter caches it; only your topic is new text. Written scripts are kept on the phone, so you can re-generate them offline for free.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CapPicker(vm: ConvoViewModel, modifier: Modifier = Modifier) {
-    var open by remember { mutableStateOf(false) }
-    Box(modifier) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-            Text("Daily cap $" + String.format(Locale.US, "%.2f", vm.aiCap), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            listOf(0.02f, 0.05f, 0.10f, 0.50f, 2.00f).forEach { v ->
-                DropdownMenuItem(text = { Text("$" + String.format(Locale.US, "%.2f", v)) }, onClick = {
-                    vm.aiSetCap(v); open = false
-                })
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibraryRow(vm: ConvoViewModel) {
-    var open by remember { mutableStateOf(false) }
-    var confirmDel by remember { mutableStateOf(false) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Box(Modifier.weight(1f)) {
-            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-                Text("Saved scripts (" + vm.library.size + ")", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                vm.library.take(20).forEach { f ->
-                    DropdownMenuItem(text = { Text(vm.libraryTitle(f), maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
-                        vm.loadFromLibrary(f); open = false
-                    })
-                }
-            }
-        }
-        if (confirmDel) {
-            TextButton(onClick = { vm.deleteLibrary(); confirmDel = false }) { Text("Tap to confirm", color = MaterialTheme.colorScheme.error) }
-        } else {
-            TextButton(onClick = { confirmDel = true }) { Text("Delete") }
-        }
-    }
-}
-
-@Composable
-private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    if (selected) {
-        Button(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text(label, fontSize = 13.sp, maxLines = 1)
-        }
-    } else {
-        OutlinedButton(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text(label, fontSize = 13.sp, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun VoiceDropdown(label: String, value: String, voices: List<String>, modifier: Modifier = Modifier, onSelect: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box(modifier = modifier) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-            Column {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(shortVoice(value), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (v in voices) {
-                DropdownMenuItem(
-                    text = { Text(v, fontSize = 13.sp, fontWeight = if (v == value) FontWeight.Bold else FontWeight.Normal) },
-                    onClick = { onSelect(v); open = false }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdvancedSettings(vm: ConvoViewModel) {
-    val masters = listOf("warm", "phone", "none")
-    var masterOpen by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetaField("Rate A", vm, "rateA", Modifier.weight(1f))
-            MetaField("Rate B", vm, "rateB", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetaField("Gap (s)", vm, "gap", Modifier.weight(1f))
-            MetaField("Lead (s)", vm, "lead", Modifier.weight(1f))
-            MetaField("Tail (s)", vm, "tail", Modifier.weight(1f))
-        }
-        Box {
-            OutlinedButton(onClick = { masterOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                Text("Master: ${cfg(vm.script, "master")}", fontSize = 13.sp)
-            }
-            DropdownMenu(expanded = masterOpen, onDismissRequest = { masterOpen = false }) {
-                for (m in masters) {
-                    DropdownMenuItem(text = { Text(m, fontSize = 13.sp) }, onClick = {
-                        vm.script = withMeta(vm.script, "master", m)
-                        masterOpen = false
-                    })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetaField(label: String, vm: ConvoViewModel, key: String, modifier: Modifier = Modifier) {
-    OutlinedTextField(
-        value = cfg(vm.script, key),
-        onValueChange = { vm.script = withMeta(vm.script, key, it.trim()) },
-        label = { Text(label, fontSize = 11.sp) },
-        singleLine = true,
-        textStyle = TextStyle(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun ResultCard(vm: ConvoViewModel, onToast: (String) -> Unit) {
-    val ctx = LocalContext.current
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Your conversation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilledTonalButton(onClick = { vm.togglePlay() }) {
-                    Text(if (vm.playing) "❚❚ Pause" else "▶  Play")
-                }
-                Text(
-                    "${fmtTime(vm.positionSec)} / ${fmtTime(vm.durationSec)}",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            val dur = if (vm.durationSec > 0f) vm.durationSec else 1f
-            Slider(
-                value = vm.positionSec.coerceIn(0f, dur),
-                onValueChange = { vm.seek(it) },
-                valueRange = 0f..dur,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val mix = vm.mixFile
-                OutlinedButton(
-                    onClick = { if (mix != null) vm.share(ctx, mix) },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Share mix") }
-                OutlinedButton(onClick = { vm.saveAllToDownloads { msg -> onToast(msg) } }, modifier = Modifier.weight(1f)) { Text("Save all 3") }
-            }
-
-            Text("Files", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            for (o in vm.outputs) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(o.label, fontSize = 13.sp)
-                        Text(
-                            String.format(Locale.US, "%s · %.1f MB", o.file.name, o.file.length() / 1048576.0),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(onClick = { vm.share(ctx, o.file) }) { Text("Share") }
-                }
-            }
-            Text(
-                "Save all 3 copies these exact names into Download/KashMoniVoices, so the mix and both speaker tracks stay together and easy to tell apart.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Text(vm.report, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-            Text("Tap a line to jump there", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            for (c in vm.cues) {
-                val active = vm.positionSec >= c.start && vm.positionSec < c.end
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { vm.seek(c.start) }
-                        .padding(vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        String.format(Locale.US, "%5.1f", c.start),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "${c.spk}: ${c.text}",
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        }
-    }
-}

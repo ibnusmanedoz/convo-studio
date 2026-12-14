@@ -59,6 +59,79 @@ public final class WavWriter {
         }
     }
 
+    /** Streams a mono 16-bit WAV to disk chunk by chunk: no full-length float[] or byte[] in memory. */
+    public static final class Stream implements java.io.Closeable {
+        private final File file;
+        private final java.io.RandomAccessFile raf;
+        private final OutputStream out;
+        private final int sr;
+        private long dataLen = 0;
+
+        public Stream(File f, int sr) throws IOException {
+            this.file = f;
+            this.sr = sr;
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            raf = new java.io.RandomAccessFile(f, "rw");
+            raf.setLength(0);
+            byte[] h = header(sr, 0);
+            raf.write(h);
+            out = new BufferedOutputStream(new java.io.FileOutputStream(raf.getFD()), 1 << 16);
+        }
+
+        /** Writes mono[off .. off+count) as 16-bit PCM; same rounding + clipping as toWavBytes. */
+        public void write(float[] mono, int off, int count) throws IOException {
+            byte[] b = new byte[count * 2];
+            int o = 0;
+            for (int i = 0; i < count; i++) {
+                float v = mono[off + i];
+                if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
+                int s = Math.round(v * 32767f);
+                b[o++] = (byte) (s & 0xff);
+                b[o++] = (byte) ((s >> 8) & 0xff);
+            }
+            out.write(b);
+            dataLen += (long) count * 2;
+        }
+
+        @Override public void close() throws IOException {
+            try {
+                out.flush();
+                long end = raf.getFilePointer();
+                if (end < 44 + dataLen) end = 44 + dataLen;
+                // the buffered stream may still hold bytes; patch sizes after everything is flushed
+                raf.seek(4); writeInt(raf, (int) (36 + dataLen));
+                raf.seek(40); writeInt(raf, (int) dataLen);
+                raf.setLength(44 + dataLen);
+            } finally {
+                try { out.close(); } catch (IOException ignore) { }
+                raf.close();
+            }
+        }
+
+        private static void writeInt(java.io.RandomAccessFile r, int v) throws IOException {
+            r.write(v & 0xff); r.write((v >> 8) & 0xff); r.write((v >> 16) & 0xff); r.write((v >> 24) & 0xff);
+        }
+
+        private static byte[] header(int sr, int dataLen) {
+            byte[] out = new byte[44];
+            putAscii(out, 0, "RIFF");
+            putIntLE(out, 4, 36 + dataLen);
+            putAscii(out, 8, "WAVE");
+            putAscii(out, 12, "fmt ");
+            putIntLE(out, 16, 16);
+            putShortLE(out, 20, 1);
+            putShortLE(out, 22, 1);
+            putIntLE(out, 24, sr);
+            putIntLE(out, 28, sr * 2);
+            putShortLE(out, 32, 2);
+            putShortLE(out, 34, 16);
+            putAscii(out, 36, "data");
+            putIntLE(out, 40, dataLen);
+            return out;
+        }
+    }
+
     public static void putAscii(byte[] b, int o, String s) {
         for (int i = 0; i < s.length(); i++) b[o + i] = (byte) s.charAt(i);
     }

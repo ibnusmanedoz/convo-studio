@@ -31,12 +31,13 @@ public final class ScriptWriter {
 
     public static final String ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
     public static final String DEFAULT_MODEL = "deepseek/deepseek-v4-flash";
-    public static final int MAX_TOKENS = 800;
-    public static final int TIMEOUT_S = 60;
+    public static final int MAX_TOKENS = 1000;          // one part (~46 lines) fits with room to spare
+    public static final int LINES_PER_PART = 46;         // ~4 minutes of speech per part
+    public static final int TIMEOUT_S = 90;
 
     /** Static, verbatim-identical on every call -> cacheable prefix. Keep it dense; every token is billed. */
     public static final String SYSTEM = String.join("\n",
-            "You write spoken two-speaker dialogues for an app that turns scripts into audio.",
+            "You write spoken two-speaker dialogues for an app that turns scripts into audio. A long dialogue is written in parts: one request per part, each part continues the same conversation.",
             "Output plain text only. No markdown, no code fences, no notes before or after the dialogue.",
             "Format, strictly:",
             "# title: <3-6 word title>",
@@ -45,14 +46,24 @@ public final class ScriptWriter {
             "...",
             "Rules:",
             "- Every spoken line starts with \"A: \" or \"B: \". One speaker per line. Alternate naturally.",
+            "- Start with a \"# title:\" line only when the request says to start the dialogue. Continuation requests get dialogue lines only: no title, no recap, no summary.",
             "- Only the \"# title:\" line may start with #. Add no other directives.",
-            "- 12 to 16 lines. Each line 5 to 20 words, short and easy to say out loud.",
-            "- Sound like real speech: contractions, quick reactions, follow-up questions, small interruptions.",
+            "- Write as many lines as the request asks for. Each line 4 to 18 words, short and easy to say out loud.",
+            "- Sound like real speech: contractions, quick reactions, follow-up questions, small interruptions, callbacks to earlier details.",
+            "- Move the conversation forward in every part: new developments, not repeated small talk.",
             "- Give A and B different rhythm and vocabulary so they are easy to tell apart by ear.",
             "- Use a pause marker when a beat helps, like: A (pause=0.6): I did not expect that.",
             "- No narration, stage directions, emojis or surrounding quotation marks.",
+            "- Never mention the request, the line count, the parts, or that this is generated.",
             "- Write in the language of the user's topic."
     );
+
+    /** Parts needed for a target audio length; one part is about 4 minutes of speech. */
+    public static int partsForMinutes(int minutes) {
+        if (minutes <= 4) return 1;
+        int p = (int) Math.round(minutes / 4.0);
+        return Math.max(1, Math.min(12, p));
+    }
 
     /** Same line shape ConvoScript accepts: [Speaker] A|B [(pause=..)] : text */
     private static final Pattern LINE = Pattern.compile("^\\s*(?:speaker\\s*)?(A|B)\\b\\s*(\\([^)]*\\))?\\s*[:\\-\u2014)]?\\s*(.+)$", Pattern.CASE_INSENSITIVE);
@@ -74,6 +85,8 @@ public final class ScriptWriter {
         public int cachedTokens;
         public double costUsd;            // from usage.cost, or a fallback estimate; -1 if unknown
         public String model = "";
+        public boolean cancelled;         // writeLong: stopped between parts, script holds what was written
+        public int partsDone;             // writeLong: parts that actually came back
     }
 
     public static final class ApiException extends Exception {
@@ -86,15 +99,29 @@ public final class ScriptWriter {
 
     // ------------------------------------------------------------------ request
 
-    public static String requestBody(String model, String topic, String tone, String notes) {
-        StringBuilder user = new StringBuilder("Write the dialogue.\nTopic: ").append(topic.trim());
-        if (tone != null && !tone.trim().isEmpty()) user.append("\nTone: ").append(tone.trim()).append('.');
-        if (notes != null && !notes.trim().isEmpty()) user.append("\nAlso: ").append(notes.trim());
+    /** User turn for one part. The system block stays byte-identical; only this text changes. */
+    public static String userMessage(String topic, String tone, String notes, int part, int parts, List<String> lastLines) {
+        StringBuilder u = new StringBuilder();
+        if (parts <= 1) u.append("Start the dialogue and write the whole dialogue in this reply.\n");
+        else if (part <= 1) u.append("Start the dialogue: write part 1 of ").append(parts).append(" of a long dialogue.\n");
+        else u.append("Continue the same dialogue: write part ").append(part).append(" of ").append(parts)
+                .append(". New lines only: no title, no recap, no summary.\n");
+        u.append("Topic: ").append(topic == null ? "" : topic.trim());
+        if (tone != null && !tone.trim().isEmpty()) u.append("\nTone: ").append(tone.trim()).append('.');
+        if (notes != null && !notes.trim().isEmpty()) u.append("\nAlso: ").append(notes.trim());
+        u.append("\nLength: ").append(LINES_PER_PART - 4).append(" to ").append(LINES_PER_PART + 4).append(" lines.");
+        if (part > 1 && lastLines != null && !lastLines.isEmpty()) {
+            u.append("\nLast lines so far:\n");
+            for (String l : lastLines) u.append(l).append('\n');
+        }
+        return u.toString().trim();
+    }
 
+    public static String requestBody(String model, String message) {
         StringBuilder b = new StringBuilder(1024);
         b.append("{\"model\":").append(q(model == null || model.trim().isEmpty() ? DEFAULT_MODEL : model.trim()));
         b.append(",\"messages\":[{\"role\":\"system\",\"content\":").append(q(SYSTEM));
-        b.append("},{\"role\":\"user\",\"content\":").append(q(user.toString())).append("}]");
+        b.append("},{\"role\":\"user\",\"content\":").append(q(message)).append("}]");
         b.append(",\"max_tokens\":").append(MAX_TOKENS);
         b.append(",\"temperature\":0.9");
         b.append(",\"reasoning\":{\"enabled\":false}");   // no paid thinking tokens
@@ -103,17 +130,24 @@ public final class ScriptWriter {
         return b.toString();
     }
 
+    public static String requestBody(String model, String topic, String tone, String notes) {
+        return requestBody(model, userMessage(topic, tone, notes, 1, 1, null));
+    }
+
     /** One call. Returns the cleaned script plus tokens and cost. Never retries, never loops. */
     public static Result write(String apiKey, String model, String topic, String tone, String notes) throws IOException, ApiException {
         if (apiKey == null || apiKey.trim().isEmpty()) throw new ApiException(401, "No OpenRouter API key saved.");
         if (topic == null || topic.trim().isEmpty()) throw new ApiException(0, "Type a topic first.");
+        return call(apiKey, model, userMessage(topic, tone, notes, 1, 1, null));
+    }
 
+    private static Result call(String apiKey, String model, String message) throws IOException, ApiException {
         Request req = new Request.Builder()
                 .url(ENDPOINT)
                 .header("Authorization", "Bearer " + apiKey.trim())
                 .header("Content-Type", "application/json")
                 .header("X-Title", "Kash Moni Voices")
-                .post(RequestBody.create(requestBody(model, topic, tone, notes).getBytes(StandardCharsets.UTF_8),
+                .post(RequestBody.create(requestBody(model, message).getBytes(StandardCharsets.UTF_8),
                         MediaType.parse("application/json; charset=utf-8")))
                 .build();
 
@@ -129,6 +163,68 @@ public final class ScriptWriter {
             if (r.script.isEmpty()) throw new ApiException(resp.code(), "The model returned no script.");
             return r;
         }
+    }
+
+    /** Called before each part: "Writing part 2 of 8…". */
+    public interface PartProgress {
+        void update(String message, int part, int parts);
+    }
+
+    /**
+     * A long dialogue in N small calls. Each call continues from the last lines of the one before.
+     * One part = one request, no retries. Cancelling keeps the parts already written.
+     */
+    public static Result writeLong(String apiKey, String model, String topic, String tone, String notes, int parts,
+                                   PartProgress progress, java.util.function.BooleanSupplier cancel)
+            throws IOException, ApiException {
+        if (apiKey == null || apiKey.trim().isEmpty()) throw new ApiException(401, "No OpenRouter API key saved.");
+        if (topic == null || topic.trim().isEmpty()) throw new ApiException(0, "Type a topic first.");
+        parts = Math.max(1, Math.min(12, parts));
+        String wanted = model == null || model.trim().isEmpty() ? DEFAULT_MODEL : model.trim();
+
+        Result total = new Result();
+        total.model = wanted;
+        total.cachedTokens = 0;
+        double cost = 0;
+        boolean costKnown = true, cancelled = false;
+        String title = null;
+        List<String> all = new ArrayList<>();
+        StringBuilder raw = new StringBuilder();
+
+        for (int p = 1; p <= parts; p++) {
+            if (cancel != null && cancel.getAsBoolean()) { cancelled = true; break; }
+            if (progress != null) progress.update(p == 1 && parts == 1 ? "Writing…" : "Writing part " + p + " of " + parts + "…", p, parts);
+            List<String> last = all.isEmpty() ? null : new ArrayList<>(all.subList(Math.max(0, all.size() - 4), all.size()));
+            Result r = call(apiKey, wanted, userMessage(topic, tone, notes, p, parts, last));
+            total.partsDone = p;
+            raw.append(r.raw).append('\n');
+            total.promptTokens += r.promptTokens;
+            total.completionTokens += r.completionTokens;
+            total.cachedTokens += Math.max(0, r.cachedTokens);
+            if (r.costUsd >= 0) cost += r.costUsd; else costKnown = false;
+            if (r.model != null && !r.model.isEmpty()) total.model = r.model;
+            for (String ln : r.script.split("\n")) {
+                String t = ln.trim();
+                if (t.isEmpty()) continue;
+                if (t.startsWith("#")) {
+                    String rest = t.replaceFirst("^#+\\s*", "");
+                    if (rest.toLowerCase(Locale.US).startsWith("title") && title == null) {
+                        String v = rest.substring(5).replaceFirst("^[\\s:]+", "").trim();
+                        if (!v.isEmpty()) title = v;
+                    }
+                    continue;
+                }
+                if (t.length() > 3 && (t.startsWith("A") || t.startsWith("B"))) all.add(t);
+            }
+        }
+        if (all.isEmpty()) throw new ApiException(200, "The model returned no dialogue lines.");
+        StringBuilder sb = new StringBuilder("# title: ").append(title == null || title.isEmpty() ? "Conversation" : title);
+        for (String l : all) sb.append('\n').append(l);
+        total.script = sb.toString();
+        total.raw = raw.toString();
+        total.costUsd = costKnown ? cost : -1;
+        total.cancelled = cancelled;
+        return total;
     }
 
     // ------------------------------------------------------------------ parsing

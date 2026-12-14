@@ -133,23 +133,42 @@ public final class Dsp {
      */
     public static float[] master(float[] x, int sr, String mode) {
         if (x == null || x.length == 0 || mode == null || "none".equals(mode)) return x;
+        Biquad[] chain = chainFor(sr, mode);
+        if (chain == null) return x;
         float[] y = x.clone();
-        Biquad[] chain;
+        for (Biquad b : chain) b.run(y);
+        return y;
+    }
+
+    private static Biquad[] chainFor(int sr, String mode) {
+        if (mode == null || "none".equals(mode)) return null;
         if ("phone".equals(mode)) {
-            chain = new Biquad[]{
+            return new Biquad[]{
                     highpass(300, 0.7071, sr),
                     lowpass(3400, 0.7071, sr)};
-        } else if ("warm".equals(mode)) {
-            chain = new Biquad[]{
+        }
+        if ("warm".equals(mode)) {
+            return new Biquad[]{
                     highpass(75, 0.7071, sr),
                     lowshelf(210, 2.5, 0.5, sr),
                     peaking(2900, 1.4, -2.0, sr),
                     peaking(6800, 1.2, -1.5, sr),
                     lowpass(10500, 0.7071, sr)};
-        } else {
-            return x;
         }
-        for (Biquad b : chain) b.run(y);
-        return y;
+        return null;
+    }
+
+    /** The master EQ as a stream: feed successive chunks, filter state carries over -> same as one big master(). */
+    public static final class Masterer {
+        private final Biquad[] chain;
+        private Masterer(Biquad[] chain) { this.chain = chain; }
+        public void run(float[] chunk) {
+            if (chain == null || chunk == null) return;
+            for (Biquad b : chain) b.run(chunk);
+        }
+    }
+
+    public static Masterer masterer(int sr, String mode) {
+        return new Masterer(chainFor(sr, mode));
     }
 }
