@@ -756,7 +756,6 @@ fun ConvoScreen(vm: ConvoViewModel) {
 }
 
 @Composable
-@Composable
 private fun AiCard(vm: ConvoViewModel) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -880,6 +879,7 @@ private fun LibraryRow(vm: ConvoViewModel) {
     }
 }
 
+@Composable
 private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     if (selected) {
         Button(onClick = onClick, modifier = modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
