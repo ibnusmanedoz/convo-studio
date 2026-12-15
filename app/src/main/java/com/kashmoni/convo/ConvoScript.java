@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 public final class ConvoScript {
 
     public static final String[] DIR_KEYS = {
-            "voiceA", "voiceB", "rateA", "rateB", "pitchA", "pitchB", "gap", "lead", "tail", "master"};
+            "voiceA", "voiceB", "rateA", "rateB", "pitchA", "pitchB", "gap", "lead", "tail", "master", "natural"};
 
     public static final Map<String, String> DEFAULTS = new LinkedHashMap<>();
     static {
@@ -36,6 +36,7 @@ public final class ConvoScript {
         DEFAULTS.put("lead", "1.0");
         DEFAULTS.put("tail", "1.0");
         DEFAULTS.put("master", "warm");
+        DEFAULTS.put("natural", "off");
     }
 
     private static final Pattern DIRECTIVE = Pattern.compile("^\\s*#\\s*([A-Za-z][A-Za-z0-9_]*)\\s*:\\s*(.+?)\\s*$");
@@ -189,17 +190,20 @@ public final class ConvoScript {
     private static double parseSec(String s) {
         try {
             double v = Double.parseDouble(s.trim());
-            return v < 0 ? 0 : Math.min(v, 30);
+            return Math.max(MIN_PAUSE, Math.min(v, 30));   // negative = overlap
         } catch (Exception e) {
             return 0;
         }
     }
 
+    /** Lowest pause (s): a negative value is an overlap, capped at the engine's 1 second limit. */
+    static final double MIN_PAUSE = -1.0;
+
     private static double parseSecOrDefault(String s, double def) {
         if (s == null) return def;
         try {
             double v = Double.parseDouble(s.trim());
-            return v < 0 ? 0 : v;
+            return Math.max(MIN_PAUSE, Math.min(v, 60));
         } catch (Exception e) {
             return def;
         }

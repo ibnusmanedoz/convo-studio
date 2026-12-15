@@ -42,6 +42,16 @@ public final class Dsp {
         return level(x, 0.075f, 0.94f);
     }
 
+    /**
+     * Loudness for one line. With natural timing on, the short reactions (one or two words:
+     * "Yeah.", "Mm-hm.", "Oh no.") are levelled a little softer, the way a real back-channel sits
+     * under the voice it reacts to. Long lines are levelled exactly as before.
+     */
+    public static float[] levelLine(float[] x, boolean natural, int words) {
+        if (natural && words >= 1 && words <= 2) return level(x, 0.050f, 0.80f);
+        return level(x);
+    }
+
     public static float[] level(float[] x, float targetRms, float peak) {
         if (x == null || x.length == 0) return x;
         double sum = 0;

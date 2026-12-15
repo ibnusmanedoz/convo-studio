@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -151,7 +152,8 @@ private fun Hint() {
     Text(
         "One line per turn, starting with A: or B:. Settings are # lines at the top " +
             "(# voiceA: …). Per line you can add (pause=0.8, rate=+5%). Pause anywhere inside a " +
-            "line by writing pause0.5, pause=0.5 or pause: 0.5 — e.g. \"Wait... pause0.6 Let me check.\"",
+            "line by writing pause0.5, pause=0.5 or pause: 0.5 — e.g. \"Wait... pause0.6 Let me check.\" " +
+            "A negative pause starts the next line before this one ends: A (pause=-0.2): I told you. then B: Wait, what?",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -359,6 +361,18 @@ private fun AiBlock(vm: ConvoViewModel) {
                     CapPicker(vm, Modifier.weight(1f))
                 }
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Make it human", style = MaterialTheme.typography.labelLarge)
+                        Text("Second pass: rewrites the lines to sound spoken, same facts. Costs a bit more.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = vm.aiHuman, onCheckedChange = { vm.aiSetHuman(it) }, enabled = !vm.aiBusy)
+                }
+
                 LengthRow(vm)
 
                 OutlinedTextField(
@@ -492,6 +506,20 @@ private fun AdvancedSettings(vm: ConvoViewModel) {
             MetaField("Gap (s)", vm, "gap", Modifier.weight(1f))
             MetaField("Lead (s)", vm, "lead", Modifier.weight(1f))
             MetaField("Tail (s)", vm, "tail", Modifier.weight(1f))
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val nat = cfg(vm.script, "natural").equals("on", ignoreCase = true)
+            Column(Modifier.weight(1f)) {
+                Text("Natural timing", style = MaterialTheme.typography.labelLarge)
+                Text("Varies each pause by rule and lets one-word reactions start before the other line ends.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = nat, onCheckedChange = { on ->
+                vm.script = withMeta(vm.script, "natural", if (on) "on" else "off")
+            }, enabled = !vm.busy)
         }
         Box {
             OutlinedButton(onClick = { masterOpen = true }, modifier = Modifier.fillMaxWidth()) {

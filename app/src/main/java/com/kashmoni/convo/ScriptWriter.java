@@ -3,8 +3,10 @@ package com.kashmoni.convo;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -53,6 +55,8 @@ public final class ScriptWriter {
             "- Move the conversation forward in every part: new developments, not repeated small talk.",
             "- Give A and B different rhythm and vocabulary so they are easy to tell apart by ear.",
             "- Use a pause marker when a beat helps, like: A (pause=0.6): I did not expect that.",
+            "- A quick reaction can land on top of the other speaker: put a small negative pause on the line before it, like A (pause=-0.2): I told you, the meeting's at nine. then B: Wait, what? The reply then starts a moment before A has finished. Use it only when the next line is a 1-3 word reaction, at most once every 8 lines.",
+            "- Let the pace vary: some replies come straight back with no pause marker, some wait a beat.",
             "- No narration, stage directions, emojis or surrounding quotation marks.",
             "- Never mention the request, the line count, the parts, or that this is generated.",
             "- Write in the language of the user's topic."
@@ -87,6 +91,7 @@ public final class ScriptWriter {
         public String model = "";
         public boolean cancelled;         // writeLong: stopped between parts, script holds what was written
         public int partsDone;             // writeLong: parts that actually came back
+        public int humanPasses;           // chunks the "Make it human" second pass successfully rewrote
     }
 
     public static final class ApiException extends Exception {
@@ -118,12 +123,16 @@ public final class ScriptWriter {
     }
 
     public static String requestBody(String model, String message) {
+        return requestBody(model, SYSTEM, message, 0.9);
+    }
+
+    public static String requestBody(String model, String system, String message, double temperature) {
         StringBuilder b = new StringBuilder(1024);
         b.append("{\"model\":").append(q(model == null || model.trim().isEmpty() ? DEFAULT_MODEL : model.trim()));
-        b.append(",\"messages\":[{\"role\":\"system\",\"content\":").append(q(SYSTEM));
+        b.append(",\"messages\":[{\"role\":\"system\",\"content\":").append(q(system));
         b.append("},{\"role\":\"user\",\"content\":").append(q(message)).append("}]");
         b.append(",\"max_tokens\":").append(MAX_TOKENS);
-        b.append(",\"temperature\":0.9");
+        b.append(",\"temperature\":").append(String.format(Locale.US, "%.2f", temperature));
         b.append(",\"reasoning\":{\"enabled\":false}");   // no paid thinking tokens
         b.append(",\"usage\":{\"include\":true}");          // -> usage.cost in the reply
         b.append('}');
@@ -142,12 +151,18 @@ public final class ScriptWriter {
     }
 
     private static Result call(String apiKey, String model, String message) throws IOException, ApiException {
+        return call(apiKey, model, SYSTEM, message, 0.9, true);
+    }
+
+    /** One HTTP call for any (system, user) pair; failEmpty throws when the reply holds no script line. */
+    private static Result call(String apiKey, String model, String system, String message, double temperature,
+                               boolean failEmpty) throws IOException, ApiException {
         Request req = new Request.Builder()
                 .url(ENDPOINT)
                 .header("Authorization", "Bearer " + apiKey.trim())
                 .header("Content-Type", "application/json")
                 .header("X-Title", "Kash Moni Voices")
-                .post(RequestBody.create(requestBody(model, message).getBytes(StandardCharsets.UTF_8),
+                .post(RequestBody.create(requestBody(model, system, message, temperature).getBytes(StandardCharsets.UTF_8),
                         MediaType.parse("application/json; charset=utf-8")))
                 .build();
 
@@ -160,7 +175,7 @@ public final class ScriptWriter {
                 throw new ApiException(resp.code(), msg);
             }
             Result r = parse(json);
-            if (r.script.isEmpty()) throw new ApiException(resp.code(), "The model returned no script.");
+            if (failEmpty && r.script.isEmpty()) throw new ApiException(resp.code(), "The model returned no script.");
             return r;
         }
     }
@@ -175,7 +190,7 @@ public final class ScriptWriter {
      * One part = one request, no retries. Cancelling keeps the parts already written.
      */
     public static Result writeLong(String apiKey, String model, String topic, String tone, String notes, int parts,
-                                   PartProgress progress, java.util.function.BooleanSupplier cancel)
+                                   PartProgress progress, java.util.function.BooleanSupplier cancel, boolean humanize)
             throws IOException, ApiException {
         if (apiKey == null || apiKey.trim().isEmpty()) throw new ApiException(401, "No OpenRouter API key saved.");
         if (topic == null || topic.trim().isEmpty()) throw new ApiException(0, "Type a topic first.");
@@ -218,13 +233,152 @@ public final class ScriptWriter {
             }
         }
         if (all.isEmpty()) throw new ApiException(200, "The model returned no dialogue lines.");
+        total.costUsd = costKnown ? cost : -1;
+        if (humanize && !cancelled) {       // a stopped run must not pay for the second pass
+            humanize(total, apiKey, total.model.isEmpty() ? model : total.model, all, progress, cancel);
+            if (cancel != null && cancel.getAsBoolean()) cancelled = true;   // stopped between chunks
+        }
         StringBuilder sb = new StringBuilder("# title: ").append(title == null || title.isEmpty() ? "Conversation" : title);
         for (String l : all) sb.append('\n').append(l);
         total.script = sb.toString();
         total.raw = raw.toString();
-        total.costUsd = costKnown ? cost : -1;
         total.cancelled = cancelled;
         return total;
+    }
+
+    // ------------------------------------------------------------------ "Make it human" pass
+
+    /** Lines sent to the second pass per call; two or three small calls make up a normal script. */
+    public static final int HUMAN_LINES = 40;
+
+    /** Static and verbatim-identical on every chunk, so it caches too. */
+    public static final String HUMAN_SYSTEM = String.join("\n",
+            "You are an editor. Below is a numbered stretch of a spoken dialogue between speakers A and B. It was written, not said. Make it sound like people actually talking.",
+            "Rewrite every line so it is easier to say out loud: contractions, shorter sentences, the occasional natural filler (well, I mean, look), no written-style phrasing, no stacked clauses.",
+            "Keep the same meaning, the same speaker and roughly the same length (about as many words). Keep every name, number and fact exactly as it is.",
+            "Keep the line format exactly: <number>. <speaker> [(pause=..)]: <text>. Copy the number, the speaker name and any (pause=..) unchanged from the input line.",
+            "Return every numbered line, in order, one per line. No notes, no markdown, no title, no extra lines.");
+
+    /** "12. A (pause=0.6): text" -> 12 | A | text */
+    private static final Pattern HUMAN_LINE = Pattern.compile(
+            "^\\s*(\\d{1,4})\\s*[.):]\\s*(?:speaker\\s*)?(A|B)\\b\\s*(?:\\([^)]*\\))?\\s*[:\\-\\u2014]?\\s*(.+?)\\s*$",
+            Pattern.CASE_INSENSITIVE);
+    /** The part kept verbatim: "A (pause=0.6): " */
+    private static final Pattern HUMAN_PREFIX = Pattern.compile(
+            "^\\s*(?:speaker\\s*)?(A|B)\\b\\s*(?:\\([^)]*\\))?\\s*[:\\-\\u2014]?\\s*", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Second pass over the finished lines: the model rewrites each chunk to sound spoken. The
+     * speaker, the pause params and the order of the lines never change; a line that comes back
+     * broken, empty or wildly longer or shorter keeps its first version, and a chunk whose request
+     * fails is simply left as written. The script only gets better, never lost. Never throws.
+     */
+    public static void humanize(Result total, String apiKey, String model, List<String> lines,
+                                PartProgress progress, java.util.function.BooleanSupplier cancel) {
+        int chunks = (lines.size() + HUMAN_LINES - 1) / HUMAN_LINES;
+        for (int c = 0; c < chunks; c++) {
+            if (cancel != null && cancel.getAsBoolean()) return;
+            int from = c * HUMAN_LINES, to = Math.min(lines.size(), from + HUMAN_LINES);
+            if (progress != null) progress.update("Making it sound human (" + (c + 1) + " of " + chunks + ")…", c + 1, chunks);
+            StringBuilder u = new StringBuilder();
+            for (int i = from; i < to; i++) u.append(i - from + 1).append(". ").append(lines.get(i)).append('\n');
+            try {
+                Result r = call(apiKey, model, HUMAN_SYSTEM, u.toString(), 0.7, false);
+                total.promptTokens += r.promptTokens;
+                total.completionTokens += r.completionTokens;
+                total.cachedTokens += Math.max(0, r.cachedTokens);
+                if (r.costUsd >= 0) {
+                    if (total.costUsd >= 0) total.costUsd += r.costUsd;
+                } else {
+                    total.costUsd = -1;
+                }
+                List<String> next = applyHuman(lines.subList(from, to), r.raw);
+                for (int i = 0; i < next.size(); i++) lines.set(from + i, next.get(i));
+                total.humanPasses++;
+            } catch (Exception e) {
+                // keep the lines of this chunk exactly as first written
+            }
+        }
+    }
+
+    /** Applies the model's rewritten lines to the originals. Pure, no network: easy to test. */
+    static List<String> applyHuman(List<String> orig, String reply) {
+        List<String> out = new ArrayList<>(orig);
+        int n = orig.size();
+        Map<Integer, String> got = new HashMap<>();
+        if (reply != null) {
+            for (String rawLn : reply.replace("```", "\n").split("\n")) {
+                Matcher m = HUMAN_LINE.matcher(rawLn.trim());
+                if (!m.matches()) continue;
+                int idx;
+                try { idx = Integer.parseInt(m.group(1)); } catch (Exception e) { continue; }
+                if (idx < 1 || idx > n || got.containsKey(idx)) continue;
+                if (!m.group(2).equalsIgnoreCase(speakerOf(orig.get(idx - 1)))) continue;
+                got.put(idx, m.group(3));
+            }
+            if (got.isEmpty()) {          // the model dropped the numbers: accept positionally if the count matches
+                List<String> pos = new ArrayList<>();
+                for (String rawLn : reply.replace("```", "\n").split("\n")) {
+                    String t = rawLn.trim();
+                    Matcher m = HUMAN_PREFIX.matcher(t);
+                    if (t.isEmpty() || !m.find()) continue;
+                    String sp = m.group(1).toUpperCase(Locale.US);
+                    if (sp.equals("A") || sp.equals("B")) pos.add(sp + "\u0001" + t.substring(m.end()));
+                }
+                if (pos.size() != n) return out;
+                for (int i = 0; i < n; i++) {
+                    String[] kv = pos.get(i).split("\u0001", 2);
+                    if (!kv[0].equalsIgnoreCase(speakerOf(orig.get(i)))) return out;   // out of step: trust nothing
+                    got.put(i + 1, kv[1]);
+                }
+            }
+        }
+        for (Map.Entry<Integer, String> e : got.entrySet()) {
+            String o = orig.get(e.getKey() - 1);
+            String text = e.getValue().trim().replaceAll("^[\"\\u201c]+|[\"\\u201d]+$", "").trim();
+            Matcher pm = HUMAN_PREFIX.matcher(o);
+            if (!pm.find()) continue;
+            String oldText = o.substring(pm.end());
+            if (!plausible(oldText, text)) continue;
+            out.set(e.getKey() - 1, o.substring(0, pm.end()) + text);
+        }
+        return out;
+    }
+
+    static String speakerOf(String line) {
+        Matcher pm = HUMAN_PREFIX.matcher(line == null ? "" : line);
+        return pm.find() ? pm.group(1).toUpperCase(Locale.US) : "";
+    }
+
+    static String textOf(String line) {
+        Matcher pm = HUMAN_PREFIX.matcher(line == null ? "" : line);
+        return pm.find() ? line.substring(pm.end()) : (line == null ? "" : line);
+    }
+
+    /** Is a rewritten line acceptable? Same speaker and beat, still a spoken line, same facts. */
+    static boolean plausible(String oldText, String newText) {
+        if (newText == null) return false;
+        String t = newText.trim();
+        if (t.length() < 2) return false;
+        for (char ch : new char[] { '\n', '#', '[', ']', '*', '(', ')', '|' }) if (t.indexOf(ch) >= 0) return false;
+        int ow = wordCount(oldText), nw = wordCount(t);
+        if (nw < 1) return false;
+        if (nw > Math.max(ow + 5, (int) Math.ceil(ow * 1.6))) return false;
+        if (nw < Math.max(1, ow / 2)) return false;
+        double ratio = t.length() / (double) Math.max(8, oldText == null ? 0 : oldText.trim().length());
+        if (ratio < 0.5 || ratio > 1.6) return false;
+        Matcher d = Pattern.compile("\\d[\\d.,]*").matcher(oldText == null ? "" : oldText);
+        while (d.find()) if (!t.contains(d.group())) return false;
+        return true;
+    }
+
+    static int wordCount(String s) {
+        int n = 0;
+        if (s == null) return 0;
+        for (String tok : s.trim().split("\\s+")) {
+            for (int i = 0; i < tok.length(); i++) if (Character.isLetterOrDigit(tok.charAt(i))) { n++; break; }
+        }
+        return n;
     }
 
     // ------------------------------------------------------------------ parsing

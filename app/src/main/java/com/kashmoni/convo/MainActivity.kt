@@ -185,6 +185,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     var aiInfo by mutableStateOf("")
     var aiError by mutableStateOf<String?>(null)
     var aiCap by mutableStateOf(aiPrefs.getFloat("cap", 0.05f))
+    var aiHuman by mutableStateOf(aiPrefs.getBoolean("human", false))
     var aiSpent by mutableStateOf(aiPrefs.getFloat(spendKey(), 0f))
     var aiMinutes by mutableStateOf(aiPrefs.getInt("minutes", 30))
     @Volatile private var aiCancel = false
@@ -358,8 +359,18 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         aiError = null
     }
 
-    /** Worst-case price of the whole script (all parts). */
-    fun aiJobCeiling(): Double { val c = aiCeiling(); return if (c < 0) -1.0 else c * aiParts() }
+    /** Worst-case price of the whole script: every part, plus the "Make it human" chunks when that is on. */
+    fun aiJobCeiling(): Double {
+        val c = aiCeiling()
+        if (c < 0) return -1.0
+        var job = c * aiParts()
+        if (aiHuman) {
+            val chunks = (aiParts() * ScriptWriter.LINES_PER_PART + ScriptWriter.HUMAN_LINES - 1) / ScriptWriter.HUMAN_LINES
+            val h = ScriptWriter.estimateCost(aiModel, 760, 820)
+            job += (if (h >= 0) h else c) * chunks
+        }
+        return job
+    }
 
     fun cancelAi() { if (aiBusy) { aiCancel = true; aiInfo = "Stopping after this part…" } }
 
@@ -375,13 +386,19 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         aiInfo = ""
     }
 
+    fun aiSetHuman(v: Boolean) {
+        aiHuman = v
+        aiPrefs.edit().putBoolean("human", v).apply()
+        aiError = null
+    }
+
     fun aiSetCap(v: Float) {
         aiCap = v
         aiPrefs.edit().putFloat("cap", v).apply()
         aiError = null
     }
 
-    private val KEEP_META = listOf("voiceA", "voiceB", "rateA", "rateB", "pitchA", "pitchB", "gap", "lead", "tail", "master")
+    private val KEEP_META = listOf("voiceA", "voiceB", "rateA", "rateB", "pitchA", "pitchB", "gap", "lead", "tail", "master", "natural")
 
     /** New dialogue, but the user's voices and audio settings survive. */
     private fun keepAudioMeta(old: String, fresh: String): String {
@@ -479,13 +496,16 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                 val r = withContext(Dispatchers.IO) {
                     ScriptWriter.writeLong(key, model, topic, aiTone, null, parts,
                         ScriptWriter.PartProgress { msg, _, _ -> aiInfo = msg },
-                        java.util.function.BooleanSupplier { aiCancel })
+                        java.util.function.BooleanSupplier { aiCancel }, aiHuman)
                 }
                 // when stopped early, keep the parts already written in the editor
                 script = keepAudioMeta(script, r.script)
                 val done = maxOf(1, r.partsDone)
                 val charge = if (r.costUsd >= 0) r.costUsd else {
-                    val c = aiCeiling(); if (c >= 0) c * done else 0.001   // unknown model: charge the ceiling per part
+                    // unknown model: charge the ceiling per part, plus the human-pass chunks when one ran
+                    val c = aiCeiling()
+                    val h = ScriptWriter.estimateCost(model, 760, 820).let { if (it >= 0) it else c }
+                    if (c >= 0) c * done + h * r.humanPasses else 0.001
                 }
                 val totalCharged = spentNow + charge.toFloat()
                 aiPrefs.edit().putFloat(day, totalCharged).apply()
@@ -502,6 +522,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                     append(" · in ").append(r.promptTokens)
                     if (r.cachedTokens > 0) append(" (").append(r.cachedTokens).append(" cached)")
                     append(" / out ").append(r.completionTokens)
+                    if (r.humanPasses > 0) append(" · human pass ×").append(r.humanPasses)
                     if (r.costUsd >= 0) append(" · cost $").append(String.format(Locale.US, "%.5f", r.costUsd))
                     append(" · today $").append(String.format(Locale.US, "%.5f", totalCharged))
                 }

@@ -25,6 +25,15 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app (no Android SDK in Termux); :app is verified only by CI.
 
 ## Version / status (2026-12-15)
+- v1.7.0 (versionCode 9): ported from ~/make_convo script_format: negative pause = overlap
+  (per-line "(pause=-0.3)" = next line starts 0.3 s before this one ends; clamped -1.0 s max, same
+  speaker never overlaps itself; "Natural timing" switch in More settings -> # natural: on, off by
+  default: gap jitter, 1-2 word reactions start over the other line's tail and play softer);
+  AI prompt asks for quick reactions/interruptions (negative pause, max once per 8 lines);
+  optional "Make it human" second LLM pass (AiBlock switch, prefs "human", 40 lines/call, same
+  speaker/pause/facts kept, bad lines fall back to the first version, skipped when stopped).
+  Tests: jvmtest/NaturalTest.java (32 checks) + ScriptWriterTest.java ALL PASS locally.
+  Not ported on purpose: mp3 export, room tone, duet teleprompter.
 - v1.2.1 (versionCode 4): + AI script writer (OpenRouter) wired into MainActivity/ConvoViewModel.
   ScriptWriter.java in app module (pure Java): POST https://openrouter.ai/api/v1/chat/completions,
   default model deepseek/deepseek-v4-flash, max_tokens 800, thinking off, usage.include, byte-stable
@@ -44,6 +53,11 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 v1.7.0 (versionCode 9): overlap pauses + Natural timing + "Make it human" pass
+  (see Version / status). ConvoScript.parseSec accepts negative (clamp MIN_PAUSE -1.0); ConvoEngine
+  pauseValue clamps any (pause=..) to [-1, 60] instead of throwing; Options.natural + "natural" cfg
+  key; layout()/totalOf()/naturalNote() shared pure helpers; Dsp.levelLine; ScriptWriter.writeLong
+  now takes a 9th arg humanize (MainActivity passes aiHuman); KEEP_META keeps "natural".
 - 2026-12-15 v1.6.0 (versionCode 8) in CI: Gemini paid engine (GeminiTts.java; engine "gemini",
   savedGeminiVoiceA/B, useGeminiVoices/rememberGeminiVoices, cache dir clips-gemini, 2 jobs,
   shortVoice "Gemini · Name"; ConvoUi VoiceRow "gemini", EngineBlock 2x2 buttons, voiceMenuLabel
@@ -88,6 +102,8 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - 2026-12-14 da8ed0e: hoist LocalContext in ResultCard; 7af13f6 duplicate color resource; e9a6eda scaffold.
 
 ## Known problems
+- v1.6.0 (Gemini) and v1.7.0 (overlap/natural/human pass) NOT yet tested on the phone; the
+  "Make it human" pass and the new AI prompt rules are untested against the real OpenRouter API.
 - Not yet verified end-to-end on the phone: need to tap Install, then test Edge and Phone engines,
   the 3-file list, Save all 3, Share.
 - Pitch param is ignored by the phone Android engine (only rate is applied).

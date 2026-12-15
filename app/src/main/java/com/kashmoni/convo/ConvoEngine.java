@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The convo-tts pipeline (convogen.py) in pure Java: synthesize every line with the free Edge
- * voice, decode -> trim silence -> level, lay out on one timeline with strict turn taking,
+ * voice, decode -> trim silence -> level, lay out on one timeline with natural pauses,
  * master each speaker stem, mix. No ffmpeg, no server: the MP3 decode is the only platform
  * specific bit and is passed in as a {@link Decoder} (MediaCodec on the phone, ffmpeg in tests).
  */
@@ -37,6 +37,7 @@ public final class ConvoEngine {
     public static class Options {
         public String voiceA, voiceB, rateA, rateB, pitchA, pitchB;
         public String gap, lead, tail, master;
+        public boolean natural;       // vary the gaps by rule, let short reactions overlap
         public int jobs = 4;
         public File cacheDir;
         public java.util.function.BooleanSupplier cancel;   // checked between lines and chunks
@@ -97,8 +98,10 @@ public final class ConvoEngine {
         putIf(cfg, "tail", opt.tail);
         putIf(cfg, "master", opt.master);
         if (!cfg.containsKey("master") || null == cfg.get("master")) cfg.put("master", "warm");
+        if (opt.natural) cfg.put("natural", "on");
 
         float gapDefault = parseFloat(cfg.get("gap"), 0.4f, "gap");
+        boolean natural = "on".equalsIgnoreCase(String.valueOf(cfg.get("natural")));
         float lead = parseFloat(cfg.get("lead"), 1.0f, "lead");
         float tail = parseFloat(cfg.get("tail"), 1.0f, "tail");
         String masterMode = cfg.get("master").trim().toLowerCase(Locale.US);
@@ -125,7 +128,7 @@ public final class ConvoEngine {
                     byte[] mp3 = synthCached(ln.text, voice, rate, pitch, cacheDir, engine);
                     float[] pcm = dec.decodeMp3(mp3);
                     pcm = Dsp.trimSilence(pcm, SR);
-                    pcm = Dsp.level(pcm);
+                    pcm = Dsp.levelLine(pcm, natural, words(ln.text));
                     int d = doneCount.incrementAndGet();
                     if (progress != null) progress.update("Synthesized " + d + "/" + n + " lines");
                     return pcm;
@@ -145,26 +148,12 @@ public final class ConvoEngine {
             pool.shutdownNow();
         }
 
-        // ---- 2. lay out on a single timeline: strict turn taking, no overlap
+        // ---- 2. lay out on a single timeline (negative pauses = overlap)
         if (progress != null) progress.update("Laying out timeline…");
-        float t = lead;
-        List<Cue> cues = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            ConvoScript.Line ln = lines.get(i);
-            Cue c = new Cue();
-            c.index = i + 1;
-            c.spk = ln.spk;
-            c.text = ln.text;
-            c.voice = paramOr(ln, "voice", cfg.get("voice" + ln.spk));
-            c.dur = clips[i].length / (float) SR;
-            c.start = t;
-            c.end = t + c.dur;
-            String pause = ln.params.get("pause");
-            c.pauseAfter = pause != null ? parseFloat(pause, gapDefault, "pause") : gapDefault;
-            t = c.end + c.pauseAfter;
-            cues.add(c);
-        }
-        float total = t + tail;
+        float[] durs = new float[n];
+        for (int i = 0; i < n; i++) durs[i] = clips[i].length / (float) SR;
+        List<Cue> cues = layout(lines, durs, cfg, gapDefault, natural, lead);
+        float total = totalOf(cues, tail);
         int len = Math.round(total * SR) + 1;
         float[] stemA = new float[len], stemB = new float[len];
         for (int i = 0; i < n; i++) {
@@ -207,9 +196,9 @@ public final class ConvoEngine {
         res.countB = countB;
         res.transcript = tr.toString();
         res.report = String.format(Locale.US,
-                "%d lines (%d A / %d B), %.1f s\nA: %s\nB: %s\ngap %.2f s · lead %.1f s · tail %.1f s · master %s",
+                "%d lines (%d A / %d B), %.1f s\nA: %s\nB: %s\ngap %.2f s · lead %.1f s · tail %.1f s · master %s%s",
                 n, countA, countB, total,
-                cfg.get("voiceA"), cfg.get("voiceB"), gapDefault, lead, tail, masterMode);
+                cfg.get("voiceA"), cfg.get("voiceB"), gapDefault, lead, tail, masterMode, naturalNote(natural, cues));
         if (progress != null) progress.update("Done — " + String.format(Locale.US, "%.1f s", total));
         return res;
     }
@@ -248,6 +237,7 @@ public final class ConvoEngine {
         if (cfg.get("master") == null) cfg.put("master", "warm");
 
         float gapDefault = parseFloat(cfg.get("gap"), 0.4f, "gap");
+        boolean natural = "on".equalsIgnoreCase(String.valueOf(cfg.get("natural")));
         float lead = parseFloat(cfg.get("lead"), 1.0f, "lead");
         float tail = parseFloat(cfg.get("tail"), 1.0f, "tail");
         String masterMode = cfg.get("master").trim().toLowerCase(Locale.US);
@@ -285,7 +275,7 @@ public final class ConvoEngine {
                         byte[] mp3 = synthCached(ln.text, voice, rate, pitch, cacheDirTmp, engine);
                         float[] clip = dec.decodeMp3(mp3);
                         clip = Dsp.trimSilence(clip, SR);
-                        clip = Dsp.level(clip);
+                        clip = Dsp.levelLine(clip, natural, words(ln.text));
                         java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(clip.length * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
                         bb.asFloatBuffer().put(clip);
                         try (java.io.FileOutputStream fo = new java.io.FileOutputStream(pcm[idx])) { fo.write(bb.array()); }
@@ -306,26 +296,12 @@ public final class ConvoEngine {
                 pool.shutdownNow();
             }
 
-            // ---- 2. lay out on a single timeline: strict turn taking, no overlap
+            // ---- 2. lay out on a single timeline (negative pauses = overlap)
             if (progress != null) progress.update("Laying out timeline…");
-            float t = lead;
-            List<Cue> cues = new ArrayList<>();
-            for (int i = 0; i < n; i++) {
-                ConvoScript.Line ln = lines.get(i);
-                Cue c = new Cue();
-                c.index = i + 1;
-                c.spk = ln.spk;
-                c.text = ln.text;
-                c.voice = paramOr(ln, "voice", cfg.get("voice" + ln.spk));
-                c.dur = clipLen[i] / (float) SR;
-                c.start = t;
-                c.end = t + c.dur;
-                String pause = ln.params.get("pause");
-                c.pauseAfter = pause != null ? parseFloat(pause, gapDefault, "pause") : gapDefault;
-                t = c.end + c.pauseAfter;
-                cues.add(c);
-            }
-            float total = t + tail;
+            float[] durs = new float[n];
+            for (int i = 0; i < n; i++) durs[i] = clipLen[i] / (float) SR;
+            List<Cue> cues = layout(lines, durs, cfg, gapDefault, natural, lead);
+            float total = totalOf(cues, tail);
             int len = Math.round(total * SR) + 1;
 
             // ---- 3. master + mix in chunks: pass 1 peak, pass 2 scale + write
@@ -362,9 +338,9 @@ public final class ConvoEngine {
             res.countB = countB;
             res.transcript = tr.toString();
             res.report = String.format(Locale.US,
-                    "%d lines (%d A / %d B), %.1f s\nA: %s\nB: %s\ngap %.2f s · lead %.1f s · tail %.1f s · master %s",
+                    "%d lines (%d A / %d B), %.1f s\nA: %s\nB: %s\ngap %.2f s · lead %.1f s · tail %.1f s · master %s%s",
                     n, countA, countB, total,
-                    cfg.get("voiceA"), cfg.get("voiceB"), gapDefault, lead, tail, masterMode);
+                    cfg.get("voiceA"), cfg.get("voiceB"), gapDefault, lead, tail, masterMode, naturalNote(natural, cues));
             if (progress != null) progress.update("Done — " + String.format(Locale.US, "%.1f s", total));
             return res;
         } finally {
@@ -448,14 +424,143 @@ public final class ConvoEngine {
     }
 
     private static float parseFloat(String s, float fallback, String name) {
+        return parseFloat(s, fallback, name, 0f, 60f);
+    }
+
+    private static float parseFloat(String s, float fallback, String name, float min, float max) {
         if (s == null || s.trim().isEmpty()) return fallback;
         try {
             float v = Float.parseFloat(s.trim());
-            if (Float.isNaN(v) || v < 0 || v > 60) throw new NumberFormatException();
+            if (Float.isNaN(v) || v < min || v > max) throw new NumberFormatException();
             return v;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("\"" + name + "\" must be a number of seconds, not \"" + s.trim() + "\"");
         }
+    }
+
+    /** Deepest overlap a (pause=-x) may ask for; anything longer is clipped to this. */
+    static final float MIN_OVERLAP = -1.0f;
+
+    /** A (pause=…) value, clamped to [MIN_OVERLAP, 60] so one wild number never kills a take. */
+    private static float pauseValue(String s, float fallback) {
+        if (s == null || s.trim().isEmpty()) return fallback;
+        try {
+            float v = Float.parseFloat(s.trim());
+            if (Float.isNaN(v)) return fallback;
+            return Math.max(MIN_OVERLAP, Math.min(60f, v));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /** Words a listener hears: tokens that contain at least one letter or digit. */
+    static int words(String text) {
+        int n = 0;
+        if (text == null) return 0;
+        for (String tok : text.trim().split("\\s+")) {
+            for (int i = 0; i < tok.length(); i++) {
+                if (Character.isLetterOrDigit(tok.charAt(i))) { n++; break; }
+            }
+        }
+        return n;
+    }
+
+    /** Deterministic 0..1 from the line index and both texts, so a re-render times out identically. */
+    static float jitter(int i, String a, String b) {
+        int h = 17 + i * 31;
+        h = h * 31 + (a == null ? 0 : a.hashCode());
+        h = h * 31 + (b == null ? 0 : b.hashCode());
+        h ^= (h >>> 15); h *= 0x2c1b3c6d; h ^= (h >>> 12);
+        return (h & 0x7fffffff) % 1000 / 1000f;
+    }
+
+    /**
+     * Natural timing: the gap in the script stays the average, but the space between two lines
+     * varies. A short reaction ("Yeah.", "Mm-hm.") lands on top of the other speaker's last words
+     * (negative = overlap), an answer to a question waits a beat, and now and then somebody takes
+     * a moment to think. Only used for lines that did not ask for an exact pause.
+     */
+    static float naturalGap(float base, int i, String spk, String text, String nextSpk, String nextText) {
+        int w = words(nextText);
+        boolean other = !spk.equals(nextSpk);
+        float r = jitter(i, text, nextText);
+        if (other && w > 0 && w <= 2) {
+            // quick back-channel over the other speaker's tail, or a small breath after a short line
+            if (words(text) >= 4) return -Math.min(0.28f, 0.10f + 0.18f * r);
+            return 0.08f + 0.10f * r;
+        }
+        float g = base * (0.72f + 0.56f * r);
+        if (text != null && text.trim().endsWith("?")) g *= 1.15f;      // the other one takes a moment
+        if (i % 9 == 4) g = Math.min(1.5f, base * 1.8f + 0.2f);         // an occasional real pause
+        return Math.max(0.05f, Math.min(1.5f, g));
+    }
+
+    /**
+     * Lays the clips out on one timeline. Cue.pauseAfter may be negative: the next line then starts
+     * over the tail of this one, but never before this line has been heard for a moment (half of it,
+     * up to 0.4 s) and never before the same speaker's previous line has finished.
+     */
+    static List<Cue> layout(List<ConvoScript.Line> lines, float[] durs, Map<String, String> cfg,
+                            float gapDefault, boolean natural, float lead) {
+        int n = lines.size();
+        List<Cue> cues = new ArrayList<>(n);
+        float t = lead;
+        float[] spkEnd = { Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY };
+        float prevStart = 0f, prevDur = 0f;
+        for (int i = 0; i < n; i++) {
+            ConvoScript.Line ln = lines.get(i);
+            Cue c = new Cue();
+            c.index = i + 1;
+            c.spk = ln.spk;
+            c.text = ln.text;
+            c.voice = paramOr(ln, "voice", cfg.get("voice" + ln.spk));
+            c.dur = durs[i];
+            int si = "A".equals(ln.spk) ? 0 : 1;
+            float s = t;
+            if (s < spkEnd[si] + 0.02f) s = spkEnd[si] + 0.02f;              // one voice at a time
+            if (i > 0 && s < prevStart + Math.min(0.4f, prevDur * 0.5f)) s = prevStart + Math.min(0.4f, prevDur * 0.5f);
+            c.start = s;
+            c.end = s + c.dur;
+            spkEnd[si] = c.end;
+            String pause = ln.params.get("pause");
+            if (pause != null) {
+                c.pauseAfter = pauseValue(pause, gapDefault);
+            } else if (natural && i + 1 < n) {
+                ConvoScript.Line nx = lines.get(i + 1);
+                c.pauseAfter = naturalGap(gapDefault, i, ln.spk, ln.text, nx.spk, nx.text);
+            } else {
+                c.pauseAfter = gapDefault;
+            }
+            if (c.pauseAfter < 0) c.pauseAfter = Math.max(c.pauseAfter, -Math.max(0f, c.dur - 0.15f)); // never deeper than the clip
+            t = c.end + c.pauseAfter;
+            prevStart = c.start;
+            prevDur = c.dur;
+            cues.add(c);
+        }
+        return cues;
+    }
+
+    /** Last sound plus the script's own pause, so an overlap at the end never shortens the file. */
+    static float totalOf(List<Cue> cues, float tail) {
+        float end = 0f;
+        int n = cues.size();
+        for (int i = 0; i < n; i++) {
+            Cue c = cues.get(i);
+            end = Math.max(end, c.end + (i == n - 1 ? 0f : Math.max(0f, c.pauseAfter)));
+        }
+        return end + tail;
+    }
+
+    static String naturalNote(boolean natural, List<Cue> cues) {
+        if (!natural) return "";
+        int k = overlaps(cues);
+        return "\nnatural timing · " + k + (k == 1 ? " overlap" : " overlaps");
+    }
+
+    static int overlaps(List<Cue> cues) {
+        int k = 0;
+        for (Cue c : cues) if (c.pauseAfter < 0) k++;
+        return k;
     }
 
     /** One line through the service: 3 tries, then per-sentence fallback (same as convogen). */
