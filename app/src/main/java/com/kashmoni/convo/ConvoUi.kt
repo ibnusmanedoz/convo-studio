@@ -150,7 +150,8 @@ private fun Header() {
 private fun Hint() {
     Text(
         "One line per turn, starting with A: or B:. Settings are # lines at the top " +
-            "(# voiceA: …). Per line you can add (pause=0.8, rate=+5%).",
+            "(# voiceA: …). Per line you can add (pause=0.8, rate=+5%). Pause anywhere inside a " +
+            "line by writing pause0.5, pause=0.5 or pause: 0.5 — e.g. \"Wait... pause0.6 Let me check.\"",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -204,6 +205,7 @@ private fun VoiceRow(vm: ConvoViewModel) {
     val list = when (vm.engine) {
         "phone" -> vm.phoneVoices
         "qwen" -> QwenTts.VOICES.toList()
+        "gemini" -> GeminiTts.VOICES.toList()
         else -> vm.voices
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -233,7 +235,7 @@ private fun VoiceDropdown(label: String, value: String, voices: List<String>, mo
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (v in voices) {
                 DropdownMenuItem(
-                    text = { Text(v, fontSize = 14.sp, fontWeight = if (v == value) FontWeight.Bold else FontWeight.Normal) },
+                    text = { Text(voiceMenuLabel(v), fontSize = 14.sp, fontWeight = if (v == value) FontWeight.Bold else FontWeight.Normal) },
                     onClick = { onSelect(v); open = false }
                 )
             }
@@ -245,18 +247,31 @@ private fun VoiceDropdown(label: String, value: String, voices: List<String>, mo
 // Engine picker
 // ---------------------------------------------------------------------------------------------
 
+/** Clean name for a voice in the picker list (no engine prefix, Gemini shows its style). */
+private fun voiceMenuLabel(v: String): String = when {
+    GeminiTts.isGeminiVoice(v) -> GeminiTts.label(v)
+    QwenTts.isQwenVoice(v) -> v.removePrefix(QwenTts.PREFIX).removeSuffix("_v3.1")
+    v.startsWith(AndroidTts.PREFIX) -> v.removePrefix(AndroidTts.PREFIX)
+    else -> v
+}
+
 @Composable
 private fun EngineBlock(vm: ConvoViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             EngineButton("Edge · free", vm.engine == "edge", Modifier.weight(1f)) { vm.chooseEngine("edge") }
             EngineButton("Qwen · paid", vm.engine == "qwen", Modifier.weight(1f)) { vm.chooseEngine("qwen") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            EngineButton("Gemini · paid", vm.engine == "gemini", Modifier.weight(1f)) { vm.chooseEngine("gemini") }
             EngineButton("Phone · local", vm.engine == "phone", Modifier.weight(1f)) { vm.chooseEngine("phone") }
         }
         Text(
             when (vm.engine) {
                 "phone" ->
                     "Uses your phone's own Text-to-speech voices. Works with no internet; quality is lower than Edge. If the list is empty, install offline English voice data in Android Settings > Text-to-speech."
+                "gemini" ->
+                    "Gemini 3.8 Flash TTS via OpenRouter — 30 studio voices, each with its own style (shown after the name). Paid: about 1.5 cents per 1000 characters (roughly $0.80 per finished hour) from your OpenRouter balance. Slower than Qwen (one line at a time) and no speed or pitch control, but the pauses still work."
                 "qwen" ->
                     "Qwen Audio 3.1 TTS Flash via OpenRouter — natural voices with style control. Paid: about $0.17 per finished hour (roughly 1/10 of a cent per 1000 characters), billed from your OpenRouter balance. Uses the same key as the AI script writer below; Edge stays free."
                 else ->

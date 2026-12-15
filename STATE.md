@@ -2,9 +2,9 @@
 
 Native Android app (Kotlin/Compose + pure-Java core) that turns a two-speaker script
 into mastered conversation audio: either online Edge TTS voices or the phone's own
-offline Android TextToSpeech voices. Edge stays the free default. Since v1.5.0 an optional
-paid engine (Qwen Audio 3.1 TTS Flash via OpenRouter, needs the OpenRouter key pasted in the
-AI script section). No server of our own. Outputs mix.wav,
+offline Android TextToSpeech voices. Edge stays the free default. Optional paid engines via
+OpenRouter (key pasted in the AI script section): Qwen Audio 3.1 TTS Flash (v1.5.0) and Google
+Gemini 3.8 Flash TTS (v1.6.0, 30 studio voices). No server of our own. Outputs mix.wav,
 speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashMoniVoices).
 
 ## Repo / build
@@ -15,6 +15,10 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
   Dsp, WavWriter, ConvoScript, ConvoEngine, Mp3Decoder (Android MediaExtractor/MediaCodec).
   QwenTts.java (app module, org.json): POST openrouter.ai/api/v1/audio/speech, model
   qwen/qwen-audio-3.1-tts-flash, voices stored as qwen:<Name>_v3.1, rate -> speed 0.5-2.
+  GeminiTts.java: same endpoint, model google/gemini-3.8-flash-tts, 30 voices as gemini:<Name>
+  (styles in STYLES/label), response_format pcm (24 kHz mono -> pcmToWav, WAV/MP3 pass-through),
+  rate/pitch ignored. ConvoScript splits inline pause0.5 / pause=0.5 markers into extra Line
+  pieces (never spoken, real silence).
 - UI: MainActivity.kt (Compose: script box, voices, rate, gap, lead, tail, master, Generate,
   play/pause/seek, tap-a-line jump, Share, Save WAV to Downloads via MediaStore).
 - Local JVM test tools (not shipped, gitignored): jvmtest/ (PipelineTest + FfmpegDecoder), jvmlib/.
@@ -40,7 +44,13 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
-- 2026-12-15 v1.5.0 (versionCode 7) in CI: paid Qwen engine alongside Edge/Phone.
+- 2026-12-15 v1.6.0 (versionCode 8) in CI: Gemini paid engine (GeminiTts.java; engine "gemini",
+  savedGeminiVoiceA/B, useGeminiVoices/rememberGeminiVoices, cache dir clips-gemini, 2 jobs,
+  shortVoice "Gemini · Name"; ConvoUi VoiceRow "gemini", EngineBlock 2x2 buttons, voiceMenuLabel
+  strips engine prefixes; isEdgeVoice() prevents paid ids polluting savedEdge voices) and inline
+  pauses (ConvoScript INLINE_PAUSE; leading [pause0.3] tag kept as pause; prose "Pause 30 seconds"
+  ignored). JVM check in ~/kcheck (PauseTest) passed: splits, gaps, 30 voices, WAV wrap.
+- 2026-12-15 v1.5.0 (versionCode 7): paid Qwen engine alongside Edge/Phone.
   QwenTts.java added; MainActivity engine "qwen" state (savedEdgeVoiceA/B restore, useQwenVoices),
   chooseEngine handles qwen, generate branches to QwenTts.synthesize, shortVoice strips qwen:,
   loadFromLibrary detects engine from voice prefix. ConvoUi: VoiceRow lists QwenTts.VOICES when

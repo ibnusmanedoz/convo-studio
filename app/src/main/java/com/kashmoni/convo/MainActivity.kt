@@ -190,7 +190,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var aiCancel = false
     var library by mutableStateOf<List<File>>(emptyList())
 
-    // "edge" = free online voices, "qwen" = paid OpenRouter voices (same key as the AI writer),
+    // "edge" = free online voices, "qwen" / "gemini" = paid OpenRouter voices (same key as the AI writer),
     // "phone" = phone TTS (offline, no internet, no API)
     var engine by mutableStateOf("edge")
     var phoneVoices by mutableStateOf<List<String>>(emptyList())
@@ -199,6 +199,8 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     private var savedEdgeVoiceB = "en-US-RogerNeural"
     private var savedQwenVoiceA = QwenTts.VOICES[0]
     private var savedQwenVoiceB = QwenTts.VOICES[2]
+    private var savedGeminiVoiceA = GeminiTts.VOICES[0]
+    private var savedGeminiVoiceB = GeminiTts.VOICES[2]
 
     var mixFile by mutableStateOf<File?>(null)
     /** Mix + separated speaker tracks, shown in the app and saved together. */
@@ -258,6 +260,13 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                 error = "Paid voices use your OpenRouter key — paste it in the AI script section below."
             return
         }
+        if (e == "gemini") {
+            engine = "gemini"
+            useGeminiVoices()
+            if (aiKey.trim().isEmpty())
+                error = "Paid voices use your OpenRouter key — paste it in the AI script section below."
+            return
+        }
         engine = "phone"
         if (phoneVoices.isNotEmpty()) { usePhoneVoices(); return }
         busy = true
@@ -287,8 +296,8 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         val curA = cfg(script, "voiceA")
         val curB = cfg(script, "voiceB")
         if (QwenTts.isQwenVoice(curA) && QwenTts.isQwenVoice(curB)) return
-        if (curA.isNotEmpty() && !curA.startsWith(AndroidTts.PREFIX)) savedEdgeVoiceA = curA
-        if (curB.isNotEmpty() && !curB.startsWith(AndroidTts.PREFIX)) savedEdgeVoiceB = curB
+        if (isEdgeVoice(curA)) savedEdgeVoiceA = curA
+        if (isEdgeVoice(curB)) savedEdgeVoiceB = curB
         script = withMeta(withMeta(script, "voiceA", savedQwenVoiceA), "voiceB", savedQwenVoiceB)
     }
 
@@ -299,14 +308,36 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         if (QwenTts.isQwenVoice(curB)) savedQwenVoiceB = curB
     }
 
+    /** True only for an online Edge voice name (not a phone/Qwen/Gemini id). */
+    private fun isEdgeVoice(v: String): Boolean =
+        v.isNotEmpty() && !v.startsWith(AndroidTts.PREFIX) &&
+            !QwenTts.isQwenVoice(v) && !GeminiTts.isGeminiVoice(v)
+
+    /** Paid engine: swap to the Gemini voices, remembering the Edge pair for later. */
+    private fun useGeminiVoices() {
+        val curA = cfg(script, "voiceA")
+        val curB = cfg(script, "voiceB")
+        if (GeminiTts.isGeminiVoice(curA) && GeminiTts.isGeminiVoice(curB)) return
+        if (isEdgeVoice(curA)) savedEdgeVoiceA = curA
+        if (isEdgeVoice(curB)) savedEdgeVoiceB = curB
+        script = withMeta(withMeta(script, "voiceA", savedGeminiVoiceA), "voiceB", savedGeminiVoiceB)
+    }
+
+    private fun rememberGeminiVoices() {
+        val curA = cfg(script, "voiceA")
+        val curB = cfg(script, "voiceB")
+        if (GeminiTts.isGeminiVoice(curA)) savedGeminiVoiceA = curA
+        if (GeminiTts.isGeminiVoice(curB)) savedGeminiVoiceB = curB
+    }
+
     private fun usePhoneVoices() {
         val list = phoneVoices
         if (list.isEmpty()) return
         val curA = cfg(script, "voiceA")
         if (curA.startsWith(AndroidTts.PREFIX)) return
         val curB = cfg(script, "voiceB")
-        if (curA.isNotEmpty()) savedEdgeVoiceA = curA
-        if (curB.isNotEmpty()) savedEdgeVoiceB = curB
+        if (isEdgeVoice(curA)) savedEdgeVoiceA = curA
+        if (isEdgeVoice(curB)) savedEdgeVoiceB = curB
         script = withMeta(script, "voiceA", list[0])
         script = withMeta(script, "voiceB", list[minOf(1, list.lastIndex)])
     }
@@ -385,6 +416,11 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         val a = cfg(script, "voiceA")
         val b = cfg(script, "voiceB")
         when {
+            GeminiTts.isGeminiVoice(a) || GeminiTts.isGeminiVoice(b) -> {
+                if (GeminiTts.isGeminiVoice(a)) savedGeminiVoiceA = a
+                if (GeminiTts.isGeminiVoice(b)) savedGeminiVoiceB = b
+                if (!busy) engine = "gemini"
+            }
             QwenTts.isQwenVoice(a) || QwenTts.isQwenVoice(b) -> {
                 if (QwenTts.isQwenVoice(a)) savedQwenVoiceA = a
                 if (QwenTts.isQwenVoice(b)) savedQwenVoiceB = b
@@ -502,7 +538,9 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         stopPlayback(reset = true)
         val app = getApplication<Application>()
         val scriptNow = script
-        if (engine == "qwen") { rememberQwenVoices(); aiRememberKey() }
+        if (engine == "qwen") rememberQwenVoices()
+        if (engine == "gemini") rememberGeminiVoices()
+        if (engine == "qwen" || engine == "gemini") aiRememberKey()
         viewModelScope.launch {
             try {
                 // names are known before rendering, so the engine can stream straight into the WAV files
@@ -516,15 +554,21 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                 val bF = File(outDir, names[2])
                 val usePhone = engine == "phone"
                 val useQwen = engine == "qwen"
+                val useGemini = engine == "gemini"
                 val keyNow = aiKey.trim()
                 val res = withContext(Dispatchers.IO) {
                     outDir.mkdirs()
                     outDir.listFiles()?.forEach { if (it != mixF && it != aF && it != bF) it.delete() }
                     val opt = ConvoEngine.Options()
-                    opt.jobs = if (useQwen) 2 else 4
+                    opt.jobs = if (useQwen || useGemini) 2 else 4
                     opt.cancel = java.util.function.BooleanSupplier { cancelRequested }
-                    opt.cacheDir = File(app.cacheDir, if (usePhone) "clips-phone" else if (useQwen) "clips-qwen" else "clips-edge").apply { mkdirs() }
-                    // Phone TTS returns WAV; Edge and Qwen return MP3. One decoder handles both.
+                    opt.cacheDir = File(app.cacheDir, when {
+                        usePhone -> "clips-phone"
+                        useQwen -> "clips-qwen"
+                        useGemini -> "clips-gemini"
+                        else -> "clips-edge"
+                    }).apply { mkdirs() }
+                    // Phone and Gemini TTS return WAV; Edge and Qwen return MP3. One decoder handles both.
                     val dec = ConvoEngine.Decoder { bytes ->
                         if (AndroidTts.isWav(bytes)) AndroidTts.decodeWav(bytes, ConvoEngine.SR)
                         else ConvoEngine.decoderDefault(bytes)
@@ -538,6 +582,10 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                     } else if (useQwen) {
                         ConvoEngine.generateToFiles(scriptNow, opt, dec, prog,
                             ConvoEngine.Synth { text, voice, rate, pitch -> QwenTts.synthesize(text, voice, rate, pitch, keyNow, 90) },
+                            mixF, aF, bF)
+                    } else if (useGemini) {
+                        ConvoEngine.generateToFiles(scriptNow, opt, dec, prog,
+                            ConvoEngine.Synth { text, voice, rate, pitch -> GeminiTts.synthesize(text, voice, rate, pitch, keyNow, 90) },
                             mixF, aF, bF)
                     } else {
                         ConvoEngine.generateToFiles(scriptNow, opt, dec, prog, mixF, aF, bF)
@@ -736,6 +784,7 @@ fun cfg(script: String, key: String): String =
 fun shortVoice(id: String): String =
     if (id.startsWith(AndroidTts.PREFIX)) "Phone · " + id.removePrefix(AndroidTts.PREFIX)
     else if (QwenTts.isQwenVoice(id)) "Qwen · " + id.removePrefix(QwenTts.PREFIX).removeSuffix("_v3.1")
+    else if (GeminiTts.isGeminiVoice(id)) "Gemini · " + GeminiTts.apiVoice(id)
     else id.removePrefix("en-").removeSuffix("Neural")
 
 /** One finished audio file the user can see, share or save. */
