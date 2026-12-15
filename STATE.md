@@ -2,7 +2,9 @@
 
 Native Android app (Kotlin/Compose + pure-Java core) that turns a two-speaker script
 into mastered conversation audio: either online Edge TTS voices or the phone's own
-offline Android TextToSpeech voices. No paid API, no server, no API key. Outputs mix.wav,
+offline Android TextToSpeech voices. Edge stays the free default. Since v1.5.0 an optional
+paid engine (Qwen Audio 3.1 TTS Flash via OpenRouter, needs the OpenRouter key pasted in the
+AI script section). No server of our own. Outputs mix.wav,
 speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashMoniVoices).
 
 ## Repo / build
@@ -11,6 +13,8 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
   asset KashMoniVoices.apk (https://github.com/ibnusmanedoz/convo-studio/releases/latest/download/KashMoniVoices.apk)
 - Core is pure Java (app/src/main/java/com/kashmoni/convo/): EdgeTts, EdgeToken (Sec-MS-GEC v2),
   Dsp, WavWriter, ConvoScript, ConvoEngine, Mp3Decoder (Android MediaExtractor/MediaCodec).
+  QwenTts.java (app module, org.json): POST openrouter.ai/api/v1/audio/speech, model
+  qwen/qwen-audio-3.1-tts-flash, voices stored as qwen:<Name>_v3.1, rate -> speed 0.5-2.
 - UI: MainActivity.kt (Compose: script box, voices, rate, gap, lead, tail, master, Generate,
   play/pause/seek, tap-a-line jump, Share, Save WAV to Downloads via MediaStore).
 - Local JVM test tools (not shipped, gitignored): jvmtest/ (PipelineTest + FfmpegDecoder), jvmlib/.
@@ -36,6 +40,13 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 v1.5.0 (versionCode 7) in CI: paid Qwen engine alongside Edge/Phone.
+  QwenTts.java added; MainActivity engine "qwen" state (savedEdgeVoiceA/B restore, useQwenVoices),
+  chooseEngine handles qwen, generate branches to QwenTts.synthesize, shortVoice strips qwen:,
+  loadFromLibrary detects engine from voice prefix. ConvoUi: VoiceRow lists QwenTts.VOICES when
+  engine==qwen, EngineBlock has a Qwen button, label 13sp. README/STATE updated.
+  STILL OPEN: ConvoEngine.synthCached cache key not namespaced by engine; decide key field reuse
+  (currently uses the AI section OpenRouter key); confirm voice list/cost.
 - 2026-12-15 v1.4.0 (versionCode 6), CI run 49426395089 green on 19e449e: UI fixes requested by the user
   ("UI enters into the navbar/notifications panel", wants Material You). MainActivity: enableEdgeToEdge(),
   scheme = dynamicDark/LightColorScheme on API 31+ (else M3 baseline), chosen by isSystemInDarkTheme();

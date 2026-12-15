@@ -1,7 +1,8 @@
 # Kash Moni Voices
 
 Android app that turns a two-speaker script into a finished, mastered conversation recording,
-using free Microsoft Edge neural voices (online, no account, no API key, no server) or your
+using free Microsoft Edge neural voices (online, no account or key), optional paid Qwen Audio
+3.1 TTS Flash voices through your OpenRouter key (same key as the AI script writer), or your
 phone's own Text-to-speech voices (fully offline, no internet, no API).
 
 Repo name is still `convo-studio` and the package is still `com.kashmoni.convo` so the app
@@ -60,8 +61,8 @@ What the call costs and why it is cheap:
   and generate it with the offline phone engine for free, any number of times. `Delete` clears
   the list. Scripts are plain `# title:` + `A:` / `B:` text files in the app's private folder.
 
-The offline **Phone engine** and the **Edge engine** both keep working without any key or network
-cost; the AI writer is only an assistant for the script, not part of audio generation.
+The **Phone** and **Edge** engines keep working without any key; the AI writer and the paid
+**Qwen** voices are the only things that spend OpenRouter credit.
 
 ## Build
 The APK is built by GitHub Actions on every push to `main`:
@@ -78,18 +79,24 @@ Gradle wrapper, AGP 8.11.1, Kotlin 2.0.20, Compose BOM 2024.09.02, minSdk 26.
 
 ## Voice engines
 - **Edge · online** – natural neural voices (Ava, Roger, Brian, ...). Needs internet while generating.
-- **Phone · offline** – uses Android's built-in `TextToSpeech` voices. Works with no internet and
+- **Qwen · paid** – Alibaba's Qwen Audio 3.1 TTS Flash through OpenRouter (`/api/v1/audio/speech`),
+  15 English voices (`qwen:Emily_v3.1` … `qwen:Donna_v3.1`, stored in the script with the `qwen:`
+  prefix so they never clash with Edge or phone ids). Needs the OpenRouter key pasted in the AI
+  script section; billed per input character from your OpenRouter balance — roughly $0.17 per
+  finished hour, about 1/10 of a cent per 1000 characters (checked 2026-12-15). The rate control
+  maps to the API's 0.5-2.0 `speed`; pitch is ignored (the API has none). Edge stays the free default.
+- **Phone · local** – uses Android's built-in `TextToSpeech` voices. Works with no internet and
   no API. Lower quality; needs offline English voice data installed (Android Settings >
   Text-to-speech). If the phone has none, the app says what to install.
 
 ## Layout
 - `app/src/main/java/com/kashmoni/convo/` — core, pure Java: `EdgeTts`, `EdgeToken`,
-  `ConvoScript`, `ConvoEngine`, `Dsp`, `WavWriter`; Android-only `Mp3Decoder`, `AndroidTts`
-  (offline phone voices); Compose UI in `ConvoUi.kt` (state/logic in `MainActivity.kt`).
+  `ConvoScript`, `ConvoEngine`, `Dsp`, `WavWriter`, `QwenTts`; Android-only `Mp3Decoder`,
+  `AndroidTts` (offline phone voices); Compose UI in `ConvoUi.kt` (state/logic in `MainActivity.kt`).
 - `jvmtest/` — desktop test harness (uses ffmpeg to decode) used during development. Not shipped.
 
 ## Use on the phone
 1. Install `KashMoniVoices.apk` from Downloads.
-2. Choose **Edge · online** or **Phone · offline**, pick the two voices, paste or type the script,
+2. Choose **Edge · free**, **Qwen · paid** or **Phone · local**, pick the two voices, paste or type the script,
    set gap / lead / tail / master if you want.
 3. Tap **Generate**. You get the mix and both speaker tracks — Play, Share any file, or **Save all 3**.

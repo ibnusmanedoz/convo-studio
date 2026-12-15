@@ -201,7 +201,11 @@ private fun ScriptBlock(vm: ConvoViewModel, minHeight: Dp) {
 
 @Composable
 private fun VoiceRow(vm: ConvoViewModel) {
-    val list = if (vm.engine == "phone") vm.phoneVoices else vm.voices
+    val list = when (vm.engine) {
+        "phone" -> vm.phoneVoices
+        "qwen" -> QwenTts.VOICES.toList()
+        else -> vm.voices
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         VoiceDropdown("Speaker A", cfg(vm.script, "voiceA"), list, Modifier.weight(1f)) {
             vm.script = withMeta(vm.script, "voiceA", it)
@@ -244,15 +248,20 @@ private fun VoiceDropdown(label: String, value: String, voices: List<String>, mo
 @Composable
 private fun EngineBlock(vm: ConvoViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            EngineButton("Edge · online", vm.engine != "phone", Modifier.weight(1f)) { vm.chooseEngine("edge") }
-            EngineButton("Phone · offline", vm.engine == "phone", Modifier.weight(1f)) { vm.chooseEngine("phone") }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            EngineButton("Edge · free", vm.engine == "edge", Modifier.weight(1f)) { vm.chooseEngine("edge") }
+            EngineButton("Qwen · paid", vm.engine == "qwen", Modifier.weight(1f)) { vm.chooseEngine("qwen") }
+            EngineButton("Phone · local", vm.engine == "phone", Modifier.weight(1f)) { vm.chooseEngine("phone") }
         }
         Text(
-            if (vm.engine == "phone")
-                "Uses your phone's own Text-to-speech voices. Works with no internet; quality is lower than Edge. If the list is empty, install offline English voice data in Android Settings > Text-to-speech."
-            else
-                "Edge voices need internet while generating. No account or key. Free.",
+            when (vm.engine) {
+                "phone" ->
+                    "Uses your phone's own Text-to-speech voices. Works with no internet; quality is lower than Edge. If the list is empty, install offline English voice data in Android Settings > Text-to-speech."
+                "qwen" ->
+                    "Qwen Audio 3.1 TTS Flash via OpenRouter — natural voices with style control. Paid: about $0.17 per finished hour (roughly 1/10 of a cent per 1000 characters), billed from your OpenRouter balance. Uses the same key as the AI script writer below; Edge stays free."
+                else ->
+                    "Edge voices need internet while generating. No account or key. Free."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -263,11 +272,11 @@ private fun EngineBlock(vm: ConvoViewModel) {
 private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     if (selected) {
         Button(onClick = onClick, modifier = modifier.height(44.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     } else {
         OutlinedButton(onClick = onClick, modifier = modifier.height(44.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text(label, fontSize = 14.sp, maxLines = 1)
+            Text(label, fontSize = 13.sp, maxLines = 1)
         }
     }
 }

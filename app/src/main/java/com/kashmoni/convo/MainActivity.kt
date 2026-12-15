@@ -190,12 +190,15 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var aiCancel = false
     var library by mutableStateOf<List<File>>(emptyList())
 
-    // "edge" = online natural voices, "phone" = phone TTS (offline, no internet, no API)
+    // "edge" = free online voices, "qwen" = paid OpenRouter voices (same key as the AI writer),
+    // "phone" = phone TTS (offline, no internet, no API)
     var engine by mutableStateOf("edge")
     var phoneVoices by mutableStateOf<List<String>>(emptyList())
     private var androidTts: AndroidTts? = null
     private var savedEdgeVoiceA = "en-US-AvaMultilingualNeural"
     private var savedEdgeVoiceB = "en-US-RogerNeural"
+    private var savedQwenVoiceA = QwenTts.VOICES[0]
+    private var savedQwenVoiceB = QwenTts.VOICES[2]
 
     var mixFile by mutableStateOf<File?>(null)
     /** Mix + separated speaker tracks, shown in the app and saved together. */
@@ -248,6 +251,13 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
             script = withMeta(withMeta(script, "voiceA", savedEdgeVoiceA), "voiceB", savedEdgeVoiceB)
             return
         }
+        if (e == "qwen") {
+            engine = "qwen"
+            useQwenVoices()
+            if (aiKey.trim().isEmpty())
+                error = "Paid voices use your OpenRouter key — paste it in the AI script section below."
+            return
+        }
         engine = "phone"
         if (phoneVoices.isNotEmpty()) { usePhoneVoices(); return }
         busy = true
@@ -270,6 +280,23 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                 busy = false
             }
         }
+    }
+
+    /** Paid engine: swap to the Qwen English voices, remembering the Edge pair for later. */
+    private fun useQwenVoices() {
+        val curA = cfg(script, "voiceA")
+        val curB = cfg(script, "voiceB")
+        if (QwenTts.isQwenVoice(curA) && QwenTts.isQwenVoice(curB)) return
+        if (curA.isNotEmpty() && !curA.startsWith(AndroidTts.PREFIX)) savedEdgeVoiceA = curA
+        if (curB.isNotEmpty() && !curB.startsWith(AndroidTts.PREFIX)) savedEdgeVoiceB = curB
+        script = withMeta(withMeta(script, "voiceA", savedQwenVoiceA), "voiceB", savedQwenVoiceB)
+    }
+
+    private fun rememberQwenVoices() {
+        val curA = cfg(script, "voiceA")
+        val curB = cfg(script, "voiceB")
+        if (QwenTts.isQwenVoice(curA)) savedQwenVoiceA = curA
+        if (QwenTts.isQwenVoice(curB)) savedQwenVoiceB = curB
     }
 
     private fun usePhoneVoices() {
@@ -348,8 +375,30 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
     fun loadFromLibrary(f: File) {
         try {
             script = f.readText()
+            syncEngineToScript()
             error = null
         } catch (_: Throwable) { error = "Could not open that saved script" }
+    }
+
+    /** A saved script remembers its voices: follow them so the right engine is selected. */
+    private fun syncEngineToScript() {
+        val a = cfg(script, "voiceA")
+        val b = cfg(script, "voiceB")
+        when {
+            QwenTts.isQwenVoice(a) || QwenTts.isQwenVoice(b) -> {
+                if (QwenTts.isQwenVoice(a)) savedQwenVoiceA = a
+                if (QwenTts.isQwenVoice(b)) savedQwenVoiceB = b
+                if (!busy) engine = "qwen"
+            }
+            a.startsWith(AndroidTts.PREFIX) || b.startsWith(AndroidTts.PREFIX) -> {
+                if (phoneVoices.isNotEmpty() && !busy) engine = "phone"
+            }
+            a.isNotEmpty() && b.isNotEmpty() && !busy -> {
+                savedEdgeVoiceA = a
+                savedEdgeVoiceB = b
+                engine = "edge"
+            }
+        }
     }
 
     fun deleteLibrary() {
@@ -453,6 +502,7 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
         stopPlayback(reset = true)
         val app = getApplication<Application>()
         val scriptNow = script
+        if (engine == "qwen") { rememberQwenVoices(); aiRememberKey() }
         viewModelScope.launch {
             try {
                 // names are known before rendering, so the engine can stream straight into the WAV files
@@ -465,14 +515,16 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                 val aF = File(outDir, names[1])
                 val bF = File(outDir, names[2])
                 val usePhone = engine == "phone"
+                val useQwen = engine == "qwen"
+                val keyNow = aiKey.trim()
                 val res = withContext(Dispatchers.IO) {
                     outDir.mkdirs()
                     outDir.listFiles()?.forEach { if (it != mixF && it != aF && it != bF) it.delete() }
                     val opt = ConvoEngine.Options()
-                    opt.jobs = 4
+                    opt.jobs = if (useQwen) 2 else 4
                     opt.cancel = java.util.function.BooleanSupplier { cancelRequested }
-                    opt.cacheDir = File(app.cacheDir, if (usePhone) "clips-phone" else "clips-edge").apply { mkdirs() }
-                    // Phone TTS returns WAV; Edge returns MP3. One decoder handles both.
+                    opt.cacheDir = File(app.cacheDir, if (usePhone) "clips-phone" else if (useQwen) "clips-qwen" else "clips-edge").apply { mkdirs() }
+                    // Phone TTS returns WAV; Edge and Qwen return MP3. One decoder handles both.
                     val dec = ConvoEngine.Decoder { bytes ->
                         if (AndroidTts.isWav(bytes)) AndroidTts.decodeWav(bytes, ConvoEngine.SR)
                         else ConvoEngine.decoderDefault(bytes)
@@ -482,6 +534,10 @@ class ConvoViewModel(app: Application) : AndroidViewModel(app) {
                         val tts = androidTts ?: throw IllegalStateException("Pick a phone voice first")
                         ConvoEngine.generateToFiles(scriptNow, opt, dec, prog,
                             ConvoEngine.Synth { text, voice, rate, pitch -> tts.synthesize(text, voice, rate, pitch) },
+                            mixF, aF, bF)
+                    } else if (useQwen) {
+                        ConvoEngine.generateToFiles(scriptNow, opt, dec, prog,
+                            ConvoEngine.Synth { text, voice, rate, pitch -> QwenTts.synthesize(text, voice, rate, pitch, keyNow, 90) },
                             mixF, aF, bF)
                     } else {
                         ConvoEngine.generateToFiles(scriptNow, opt, dec, prog, mixF, aF, bF)
@@ -679,6 +735,7 @@ fun cfg(script: String, key: String): String =
 
 fun shortVoice(id: String): String =
     if (id.startsWith(AndroidTts.PREFIX)) "Phone · " + id.removePrefix(AndroidTts.PREFIX)
+    else if (QwenTts.isQwenVoice(id)) "Qwen · " + id.removePrefix(QwenTts.PREFIX).removeSuffix("_v3.1")
     else id.removePrefix("en-").removeSuffix("Neural")
 
 /** One finished audio file the user can see, share or save. */
