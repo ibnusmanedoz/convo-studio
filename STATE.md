@@ -36,6 +36,14 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Local Gradle cannot run :app; only CI (compileReleaseJavaWithJavac + Kotlin + assembleRelease).
 
 ## Recent changes (newest first)
+- 2026-12-15 v1.4.0 (versionCode 6), CI run 49426395089 green on 19e449e: UI fixes requested by the user
+  ("UI enters into the navbar/notifications panel", wants Material You). MainActivity: enableEdgeToEdge(),
+  scheme = dynamicDark/LightColorScheme on API 31+ (else M3 baseline), chosen by isSystemInDarkTheme();
+  Surface(background -> surface). ConvoUi root BoxWithConstraints gets .systemBarsPadding().imePadding()
+  so nothing is under the status bar, gesture pill or keyboard. Cards: shapes.large, surfaceContainerLow
+  (AI card) / surfaceContainerHigh (result), dividers outlineVariant. Length chips now 5/15/30/60 min.
+  themes.xml: light parent android:Theme.Material.Light.NoActionBar; values-night dark parent
+  android:Theme.Material.NoActionBar (was one fixed dark theme). APK: /sdcard/Download/KashMoniVoices-1.4.0.apk.
 - 2026-12-15 v1.3.0 (versionCode 5) in CI: long scripts (up to ~1 h). ScriptWriter multi-part
   writeLong (1000 tok/part, 46 lines/part, 4 min/part clamp 1..12, per-part prompts, Result.cancelled);
   Dsp.Masterer + WavWriter.Stream; ConvoEngine.generateToFiles streams chunk by chunk
@@ -62,12 +70,13 @@ speaker-A.wav, speaker-B.wav (per-file Share/Save + Save all 3 to Download/KashM
 - Not yet verified end-to-end on the phone: need to tap Install, then test Edge and Phone engines,
   the 3-file list, Save all 3, Share.
 - Pitch param is ignored by the phone Android engine (only rate is applied).
-- Theme name is still Theme.ConvoStudio (cosmetic).
 - AI key lives in plain SharedPreferences (kmv_ai) — private to the app, but not encrypted.
 - No offline templates yet (planned in the hybrid idea); only AI writer + saved-script library.
 - ScriptWriter is untested against the real OpenRouter endpoint (no key on the dev side).
 
 ## Next steps
+- Check v1.4.0 on the phone in light and dark mode (and with keyboard open): header below status bar,
+  buttons above nav bar, colours follow the wallpaper.
 - Install APK, run a short 2-speaker script, check timing/mastering and that Save WAV and Share work.
 - Ideas: WAV export size is large (uncompressed 48 kHz) — could add MP3/AAC export; voice list is
   a short curated set; no script file import yet.
