@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +45,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,29 +86,29 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Draw behind the status bar and the navigation bar; the UI keeps its content inside
+        // the safe area (see ConvoUi.kt), so nothing hides under the bars.
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = ConvoColors) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            val ctx = LocalContext.current
+            val dark = isSystemInDarkTheme()
+            // Material You: on Android 12+ take the colours from the phone's wallpaper and
+            // follow its light/dark mode. Older phones get the plain Material 3 palette.
+            val scheme = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+                dark -> darkColorScheme()
+                else -> lightColorScheme()
+            }
+            MaterialTheme(colorScheme = scheme) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     ConvoScreen(viewModel())
                 }
             }
         }
     }
 }
-
-private val ConvoColors = darkColorScheme(
-    primary = Color(0xFFFFB74D),
-    onPrimary = Color(0xFF1F1400),
-    secondary = Color(0xFF80CBC4),
-    background = Color(0xFF0E141B),
-    surface = Color(0xFF131C25),
-    surfaceVariant = Color(0xFF1C2833),
-    onBackground = Color(0xFFE8EEF4),
-    onSurface = Color(0xFFE8EEF4),
-    onSurfaceVariant = Color(0xFF9FB0BF),
-    error = Color(0xFFFF8A80),
-)
 
 // ---------------------------------------------------------------------------------------------
 // Defaults

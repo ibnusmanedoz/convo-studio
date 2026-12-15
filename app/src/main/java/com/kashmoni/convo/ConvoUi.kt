@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -78,7 +80,9 @@ fun ConvoScreen(vm: ConvoViewModel) {
 
     val toast: (String) -> Unit = { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // The activity draws edge-to-edge, so keep all content inside the safe area: below the
+    // status bar, above the navigation bar / gesture pill, and above the keyboard.
+    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         val wide = maxWidth >= 760.dp
         if (wide) {
             Row(
@@ -275,7 +279,8 @@ private fun EngineButton(label: String, selected: Boolean, modifier: Modifier = 
 @Composable
 private fun AiBlock(vm: ConvoViewModel) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,7 +377,7 @@ private fun AiBlock(vm: ConvoViewModel) {
 
 @Composable
 private fun LengthRow(vm: ConvoViewModel) {
-    val options = listOf(5, 15, 30, 45)
+    val options = listOf(5, 15, 30, 60)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Length", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -518,7 +523,7 @@ private fun GenerateBlock(vm: ConvoViewModel) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
         if (vm.busy && vm.progress.isNotEmpty()) {
-            Text(vm.progress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            Text(vm.progress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
         vm.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -530,7 +535,8 @@ private fun GenerateBlock(vm: ConvoViewModel) {
 private fun ResultBlock(vm: ConvoViewModel, onToast: (String) -> Unit) {
     val ctx = LocalContext.current
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -567,7 +573,7 @@ private fun ResultBlock(vm: ConvoViewModel, onToast: (String) -> Unit) {
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             for (o in vm.outputs) {
                 Row(
@@ -595,7 +601,7 @@ private fun ResultBlock(vm: ConvoViewModel, onToast: (String) -> Unit) {
 
             Text(vm.report, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("Tap a line to jump there", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             for (c in vm.cues) {
